@@ -23,6 +23,9 @@
  *
  * F5 adds: the attribute stream's items (lib/attr.c), types by extension (lib/types.c, from the registry), the
  * flags' rules in oofs_set, and fsck's checks of every attribute stream's items and of the flags.
+ *
+ * F6 adds: crash safety (lib/log.c): every change is a transaction in the intent log, replayed at mount; a group
+ * of calls made one transaction (oofs_begin, oofs_end); and the durability promise, at oofs_sync below.
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -49,6 +52,7 @@
 #define OOFS_KEY_MAX        260     /* the largest key, with its pad */
 #define OOFS_EXT_REC        74      /* an extents tree leaf record: its key and 8 extents */
 #define OOFS_LENGTH_MAX     0xFFFFFFFFUL    /* a stream's greatest length: 4 GiB - 1 (format.md, point 3) */
+#define OOFS_LOG_SLOTS      512     /* the intent log's sectors the library uses at most (format.md, point 46) */
 
 /* A record's streams */
 #define OOFS_FORK_DATA      0       /* a file's data */
@@ -111,7 +115,8 @@ enum oofs_err {
     OOFS_ENOTEMPTY = -14,  /* the folder has entries */
     OOFS_ENOTDIR   = -15,  /* a file where a folder is needed */
     OOFS_EFBIG     = -16,  /* past a stream's 4 GiB - 1 */
-    OOFS_EISDIR    = -17   /* a folder where a file is needed */
+    OOFS_EISDIR    = -17,  /* a folder where a file is needed */
+    OOFS_EAGAIN    = -18   /* a group of calls didn't fit the intent log, now emptied: nothing changed, try again */
 };
 const char *oofs_strerror(int err);
 
@@ -123,6 +128,8 @@ void     oofs_put32le(uint8_t *p, uint32_t v);
 
 /* ---- CRC-32: zlib's (reflected 0xEDB88320, start and final XOR 0xFFFFFFFF). Chain by passing the last result. ---- */
 uint32_t oofs_crc32(uint32_t crc, const uint8_t *p, uint32_t n);
+/* CRC-32C (Castagnoli), the intent log's, the same way. */
+uint32_t oofs_crc32c(uint32_t crc, const uint8_t *p, uint32_t n);
 
 /* ---- Dates: FAT's packed form, local time ---- */
 struct oofs_tm {
@@ -254,6 +261,27 @@ struct oofs {
      * window of chk_map_size * 8 blocks at a time. Without one, fsck uses the second node buffer. */
     uint8_t *chk_map;
     uint32_t chk_map_size;
+
+    /* F6: the intent log (log.c; format.md, "The intent log"). A change's writes to anything but a stream's bytes
+     * go to the log, not their places; a read finds the latest copy there. Sectors 1 to log_done - 1 hold the
+     * transactions committed; the open one's descriptor is at log_done and its sectors from log_done + log_desc
+     * to log_end - 1. log_map gives each log sector's home (0 for the header and descriptors). */
+    uint32_t log_lba;               /* the log's first sector */
+    uint32_t log_gen, log_seq;      /* the generation in its header; the next transaction's sequence */
+    uint32_t log_lo, log_hi;        /* the least and greatest home in log_map */
+    uint32_t log_replayed;          /* transactions the last mount (or fsck) found in the log */
+    uint16_t log_lim;               /* the log's sectors in use: at most OOFS_LOG_SLOTS; 0 for no log */
+    uint16_t log_desc;              /* each transaction's descriptor sectors */
+    uint16_t log_done, log_end;
+    uint16_t tx_depth;              /* transactions open: a group's and its calls' */
+    int16_t  tx_err;                /* the first error of a call inside a group */
+    uint8_t  tx_full;               /* the open transaction outgrew the log */
+    uint8_t  tx_freed;              /* it freed blocks */
+    uint8_t  freed;                 /* blocks freed by transactions committed since the last barrier */
+    uint8_t  fresh;                 /* the open transaction wrote stream bytes it brings inside a length */
+    uint8_t  direct;                /* the write in hand is a stream's bytes: to their place, not the log */
+    uint8_t  tx_undone;             /* the last transaction closed was undone */
+    uint32_t log_map[OOFS_LOG_SLOTS];
 };
 
 /* Fill ctx's caller fields and zero the rest. nodes is OOFS_NODE_BUFS buffers of node_size bytes, one after
@@ -311,13 +339,37 @@ int oofs_mkfs(struct oofs *v, const struct oofs_mkfs_opts *o);
 #define OOFS_MOUNT_RDONLY  0x01
 #define OOFS_MOUNT_NOATIME 0x02     /* never write a file's access date (format.md, "Dates") */
 /* Read the primary header and check it, and the trees' header nodes. Read-write: refused if LOCKED (OOFS_EROFS)
- * or DAMAGED (OOFS_EDAMAGED); clears CLEAN and writes the header. A volume that wasn't CLEAN gets its free count
- * recounted. */
+ * or DAMAGED (OOFS_EDAMAGED); replays the intent log's transactions (v->log_replayed of them), clears CLEAN and
+ * writes the header. A volume that wasn't CLEAN gets its free count recounted. Read-only, the log's
+ * transactions are read but not replayed: the volume is seen as they leave it, and nothing is written. */
 int oofs_mount(struct oofs *v, uint8_t flags);
-/* Flush, set CLEAN, write the primary and the alternate. */
+/* Sync, then write the log's transactions to their places and empty it, and last set CLEAN, writing the
+ * alternate and then the primary. */
 int oofs_unmount(struct oofs *v);
-/* Flush the bitmap and the header, with a barrier, leaving CLEAN as it is. */
+/* Make every call that has returned durable: a barrier after the log's last transaction. CLEAN is left as it is.
+ *
+ * The durability promise (F6; format.md, point 46), on a volume with an intent log:
+ *   - every call that changes the volume is atomic: after a crash, the next mount (or fsck.oofs) finds the volume
+ *     as it was before the call or after it, never between; a group of calls between oofs_begin and oofs_end is
+ *     one such change;
+ *   - the calls are kept in order: after a crash the volume holds the changes of the calls up to some point, each
+ *     whole, and every call that returned before the last oofs_sync (or oofs_unmount) is among them. A call
+ *     returns before its change is durable; a call that allocates blocks after others were freed, or that
+ *     appends a stream's bytes, puts a barrier of its own before its change;
+ *   - a stream's bytes written over bytes it already had are not in the log: after a crash they may hold the new
+ *     bytes even when their call is lost, or a mix, sector by sector, for the call in flight. Appended bytes, the
+ *     zeros of a gap and an attribute stream's new copy are written before the change that makes them part of
+ *     the stream, so a crash never shows a stream bytes it wasn't given;
+ *   - a change too large for the log fails with OOFS_ENOSPC and changes nothing.
+ * A volume without a log (log_blocks 0) has none of this: fsck.oofs -y repairs what a crash leaves. */
 int oofs_sync(struct oofs *v);
+/* A group of calls made one transaction: atomic together, as a single call is. oofs_begin opens it; oofs_end
+ * closes it with err, the group's result: 0 commits it, any other undoes every call in it and returns err (or the
+ * first error of a call inside, if err is 0 but one failed). OOFS_EAGAIN: the group didn't fit what was left of
+ * the log, which is now empty; nothing changed, and the group may be run again. Groups don't nest across
+ * oofs_end: a call inside one only joins it. */
+int oofs_begin(struct oofs *v);
+int oofs_end(struct oofs *v, int err);
 
 /* ---- The catalog (spec/format.md, "The catalog") ----
  *

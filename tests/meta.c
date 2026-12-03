@@ -1,7 +1,7 @@
 /* meta.c: F5's unit tests: metadata. The attribute stream's items (set, get, list, replace, remove; an item at the
- * size limit; the stream growing into the overflow tree and shrinking out of it; removing the last item; a full
- * volume), types by extension (the table, a file that arrives, a rename), the flags' rules (CUSTOM_ICON and ICON,
- * BUNDLE, reserved bits, ARCHIVED, LOCKED not the library's), the dates and the change counters (point 37), and
+ * size limit; each change a new copy in one run (F6), and a stream left in the overflow tree as F5 could leave one;
+ * removing the last item; a full volume), types by extension (the table, a file that arrives, a rename), the flags'
+ * rules (CUSTOM_ICON and ICON, BUNDLE, reserved bits, ARCHIVED, LOCKED not the library's), the dates and the change counters (point 37), and
  * fsck against damaged attribute streams and flags, with what -y repairs. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -294,15 +294,16 @@ static void test_limits(void)
     CHECK(!memcmp(back, buf, OOFS_ATTR_MAX));
     CHECK_EQ(ent(&v, id).attr_length, 8 + 8 + OOFS_ATTR_MAX);
 
-    /* the stream grows in turns with another file's data, so that its blocks land apart: past the record's one
-     * extent, into the overflow tree; every item read back */
+    /* the stream grows in turns with another file's data: each change writes the stream's new copy in one run of
+     * its own (F6, point 47), so it never needs the overflow tree; every item read back */
     for (i = 0; i < 40; i++) {
         snprintf(tag, sizeof tag, "I%03u", (unsigned)i);
         pattern(buf, 700 + i, 10 + i);
         CHECK_EQ(oofs_attr_set(&v, id, T(tag), buf, 700 + i), 0);
         CHECK_EQ(wr(&v, other, ent(&v, other).data_length, buf, 600), 600);
+        CHECK_EQ(ent(&v, id).attr_extent.count, (ent(&v, id).attr_length + 511) / 512);
     }
-    CHECK(v.ext.records >= 1);
+    CHECK_EQ(v.ext.records, 0);
     for (i = 0; i < 40; i++) {
         snprintf(tag, sizeof tag, "I%03u", (unsigned)i);
         pattern(buf, 700 + i, 10 + i);
@@ -349,14 +350,28 @@ static void test_limits(void)
     CHECK(!memcmp(back, buf, 20001));
     CHECK_EQ(oofs_attr_remove(&v, id, T("AAAA")), 0);
     CHECK_EQ(oofs_attr_remove(&v, id, T("BBBB")), 0);
-    /* the root's stream, into the overflow tree too: fsck keeps its overflow records as the root's */
-    for (i = 0; i < 6; i++) {
-        snprintf(tag, sizeof tag, "R%03u", (unsigned)i);
-        pattern(buf, 900, 20 + i);
-        CHECK_EQ(oofs_attr_set(&v, 1, T(tag), buf, 900), 0);
-        CHECK_EQ(wr(&v, id, 0, buf, 600 * (i + 1)), 600 * (i + 1));
+    /* the root's stream in the overflow tree (written raw, a piece at a time between another file's data, as a
+     * stream F5 wrote may be): fsck keeps its overflow records as the root's, and a change's new copy frees them */
+    {
+        struct oofs_file f;
+        uint32_t at = 8, done;
+        CHECK_EQ(oofs_open_fork(&v, 1, OOFS_FORK_ATTR, &f), 0);
+        memcpy(buf, "OOAT\0\0\6\0", 8);
+        CHECK_EQ(oofs_write(&v, &f, 0, buf, 8, &done), 0);
+        for (i = 0; i < 6; i++) {
+            snprintf(tag, sizeof tag, "R%03u", (unsigned)i);
+            memcpy(buf, tag, 4);
+            buf[4] = 900 & 0xFF;
+            buf[5] = 900 >> 8;
+            buf[6] = buf[7] = 0;
+            pattern(buf + 8, 900, 20 + i);
+            CHECK_EQ(oofs_write(&v, &f, at, buf, 908, &done), 0);
+            at += 908;
+            CHECK_EQ(wr(&v, id, 0, buf, 600 * (i + 1)), 600 * (i + 1));
+        }
     }
     CHECK(ent(&v, 1).attr_extent.count < ent(&v, 1).attr_length / 512);
+    CHECK(v.ext.records >= 1);
     CHECK_EQ(check(&v, OOFS_CHK_REPAIR, 0, 1), 0);
     for (i = 0; i < 6; i++) {
         snprintf(tag, sizeof tag, "R%03u", (unsigned)i);

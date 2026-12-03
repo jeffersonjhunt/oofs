@@ -42,6 +42,24 @@ uint32_t oofs_crc32(uint32_t crc, const uint8_t *p, uint32_t n)
     return ~crc;
 }
 
+/* CRC-32C (Castagnoli), the intent log's check (log.c). Not the header's CRC-32: a CRC-32 run across a sector that
+ * ends in its own CRC-32, as a header does, comes out the same whatever the sector holds. */
+static const uint32_t crcc_nibble[16] = {
+    0x00000000UL, 0x105EC76FUL, 0x20BD8EDEUL, 0x30E349B1UL, 0x417B1DBCUL, 0x5125DAD3UL, 0x61C69362UL, 0x7198540DUL,
+    0x82F63B78UL, 0x92A8FC17UL, 0xA24BB5A6UL, 0xB21572C9UL, 0xC38D26C4UL, 0xD3D3E1ABUL, 0xE330A81AUL, 0xF36E6F75UL
+};
+
+uint32_t oofs_crc32c(uint32_t crc, const uint8_t *p, uint32_t n)
+{
+    crc = ~crc;
+    while (n--) {
+        crc ^= *p++;
+        crc = (crc >> 4) ^ crcc_nibble[crc & 15];
+        crc = (crc >> 4) ^ crcc_nibble[crc & 15];
+    }
+    return ~crc;
+}
+
 const char *oofs_strerror(int err)
 {
     switch (err) {
@@ -63,6 +81,7 @@ const char *oofs_strerror(int err)
     case OOFS_ENOTDIR:  return "not a folder";
     case OOFS_EFBIG:    return "past a stream's 4 GiB - 1";
     case OOFS_EISDIR:   return "a folder";
+    case OOFS_EAGAIN:   return "the intent log was full: try again";
     default:            return "unknown error";
     }
 }

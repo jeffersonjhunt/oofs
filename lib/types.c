@@ -70,7 +70,7 @@ static int same_code(const uint8_t *a, const uint8_t *b)
     return oofs_code_none(a) ? oofs_code_none(b) : !memcmp(a, b, 4);
 }
 
-int oofs_type_arrived(struct oofs *v, uint32_t id)
+static int arrived_body(struct oofs *v, uint32_t id)
 {
     uint8_t *r, *d, type[4], creator[4];
     int keep_creator;
@@ -83,7 +83,7 @@ int oofs_type_arrived(struct oofs *v, uint32_t id)
     return oofs_cat_set_codes(v, id, type, keep_creator ? 0 : creator);
 }
 
-int oofs_type_renamed(struct oofs *v, uint32_t id, const uint8_t *old_name, uint16_t old_len)
+static int renamed_body(struct oofs *v, uint32_t id, const uint8_t *old_name, uint16_t old_len)
 {
     uint8_t *r, *d, type[4], creator[4];
     int err = oofs_cat_find(v, id, &r, &d);
@@ -95,4 +95,21 @@ int oofs_type_renamed(struct oofs *v, uint32_t id, const uint8_t *old_name, uint
         return OOFS_OK;                 /* given, not the old name's: kept */
     by_ext(r + 5, r[4], 1, type, creator);
     return oofs_cat_set_codes(v, id, type, creator);
+}
+
+/* Each a transaction (log.c) */
+int oofs_type_arrived(struct oofs *v, uint32_t id)
+{
+    int err;
+
+    OOFS_TX(v, err, arrived_body(v, id), err == 0);
+    return err;
+}
+
+int oofs_type_renamed(struct oofs *v, uint32_t id, const uint8_t *old_name, uint16_t old_len)
+{
+    int err;
+
+    OOFS_TX(v, err, renamed_body(v, id, old_name, old_len), err == 0);
+    return err;
 }

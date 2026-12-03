@@ -30,12 +30,14 @@
  * A finding is counted against the operation in flight at the cut. The report gives, for each operation, the cuts
  * made and how many broke each rule, and the writes and barriers the operation made (the cost of ordering).
  *
- *   crash [-s seed] [-r runs] [-n ops] [-c cuts] [-S] [-v]
+ *   crash [-s seed] [-r runs] [-n ops] [-c cuts] [-S] [-w] [-k write] [-v]
  *     -n ops     operations a run (default 40); each run's cut points are all its writes, or -c of them chosen at
  *                random when there are more (default 0: all)
  *     -r runs    runs, seeds seed, seed + 1, ... (default 4); block and node sizes go round with the seed
  *     -S         oofs_sync after every operation, as part of it (to tell the order of an operation's own writes
  *                from what a sync would have made durable)
+ *     -w         list every write a run records, with the barriers between
+ *     -k write   save the reordered cut at that write to crash-cut.img, to look at
  *     -v         every finding, not only the first few
  * Exit 0 when no cut broke a rule, 1 when one did, 2 for a usage or setup error. */
 #include <stdio.h>
@@ -448,9 +450,13 @@ static int op_run(struct oofs *v, const struct snap *s, int type, struct op *o)
         if (!p || s->n > 400)
             return -1;
         n = gen_name(name, type != O_MKDIR);
+        if (type == O_FCREATE)
+            oofs_begin(v);              /* oofs-fuse's create: the record, then its type, as one */
         err = oofs_create(v, p->id, name, n, type == O_MKDIR ? OOFS_KIND_FOLDER : OOFS_KIND_FILE, &e);
         if (!err && type == O_FCREATE)
             err = oofs_type_arrived(v, e.id);
+        if (type == O_FCREATE)
+            err = oofs_end(v, err);
         break;
     case O_APPEND:
     case O_OVERWRITE:
@@ -489,21 +495,25 @@ static int op_run(struct oofs *v, const struct snap *s, int type, struct op *o)
         if (!x || (type == O_MOVE && (!p || p->id == x->parent || inside(s, p->id, x->id))))
             return -1;
         n = gen_name(name, x->kind == OOFS_KIND_FILE);
+        oofs_begin(v);                  /* the rename, then the type its new name gives, as one */
         err = oofs_rename(v, x->parent, x->name, x->n, p ? p->id : x->parent, name, n);
         if (!err && x->kind == OOFS_KIND_FILE)
             err = oofs_type_renamed(v, x->id, x->name, x->n);
+        err = oofs_end(v, err);
         break;
     case O_REPLACE:
-        /* oofs-fuse's rename over an existing file: the target removed, then the rename */
+        /* oofs-fuse's rename over an existing file: the target removed, then the rename, as one */
         x = pick(s, OOFS_KIND_FILE, 0);
         p = pick(s, OOFS_KIND_FILE, 0);
         if (!x || !p || x->id == p->id)
             return -1;
+        oofs_begin(v);
         err = oofs_remove(v, p->parent, p->name, p->n);
         if (!err)
             err = oofs_rename(v, x->parent, x->name, x->n, p->parent, p->name, p->n);
         if (!err)
             err = oofs_type_renamed(v, x->id, x->name, x->n);
+        err = oofs_end(v, err);
         break;
     case O_REMOVE:
         x = pick(s, OOFS_KIND_FILE, 0);
@@ -632,11 +642,15 @@ static int fsck_cut(uint8_t flags, struct findings *f, unsigned long *errors)
 /* ---- comparing a disk's contents with the states allowed ---- */
 
 /* Data: x's bytes against the expected e's, where bytes at what ops[from..to] wrote over the file in place may
- * hold those ops' bytes instead. 1 if they agree. */
+ * hold any of their versions since the last barrier (state low's on): the promise doesn't order bytes written in
+ * place (include/oofs.h, oofs_sync). 1 if they agree. */
+static int cut_low;                     /* the oldest state the cut being checked allows */
+
 static int data_ok(const struct blob *x, const struct blob *e, uint32_t id, int from, int to)
 {
+    const struct sent *o;
     uint32_t i;
-    int k;
+    int k, m;
 
     if (x == e)
         return 1;
@@ -645,13 +659,23 @@ static int data_ok(const struct blob *x, const struct blob *e, uint32_t id, int 
     for (i = 0; i < x->len; i++) {
         if (x->b[i] == e->b[i])
             continue;
-        for (k = from; k <= to; k++)
-            if (ops[k].id == id && ops[k].data && i >= ops[k].off && i - ops[k].off < ops[k].len
-                && ops[k].data->b[i - ops[k].off] == x->b[i])
+        for (k = cut_low + 1; k <= to; k++) {
+            if (ops[k].id != id || !ops[k].data || i < ops[k].off || i - ops[k].off >= ops[k].len)
+                continue;
+            if (ops[k].data->b[i - ops[k].off] == x->b[i])
                 break;
+            for (m = cut_low; m < k; m++) {
+                o = snap_find(&ops[m].after, id);
+                if (o && o->data && i < o->data->len && o->data->b[i] == x->b[i])
+                    break;
+            }
+            if (m < k)
+                break;
+        }
         if (k > to)
             return 0;
     }
+    (void)from;
     return 1;
 }
 
@@ -678,6 +702,67 @@ static int same_state(const struct snap *d, int j, int to)
     if (d->next_id != s->next_id || d->change != s->change || d->files != s->files || d->folders != s->folders)
         return 2;
     return 0;
+}
+
+/* With -v: how d differs from state j, the first difference. */
+static void explain(const struct snap *d, int j)
+{
+    const struct snap *s = &ops[j].after;
+    const struct sent *a, *b;
+    int i;
+
+    for (i = 0; i < s->n; i++) {
+        b = &s->e[i];
+        a = snap_find(d, b->id);
+        if (!a) {
+            fprintf(stderr, "crash:   vs state %d: ID %lu missing\n", j, (unsigned long)b->id);
+            return;
+        }
+        if (a->parent != b->parent || a->n != b->n || memcmp(a->name, b->name, a->n) || a->flags != b->flags
+            || a->entries != b->entries || a->change != b->change || a->modified != b->modified
+            || memcmp(a->type, b->type, 4) || a->items != b->items || a->data != b->data) {
+            fprintf(stderr, "crash:   vs state %d: ID %lu differs: parent %lu/%lu flags %x/%x entries %lu/%lu "
+                    "change %lu/%lu items %s data %s (len %lu/%lu)\n", j, (unsigned long)b->id,
+                    (unsigned long)a->parent, (unsigned long)b->parent, a->flags, b->flags,
+                    (unsigned long)a->entries, (unsigned long)b->entries, (unsigned long)a->change,
+                    (unsigned long)b->change, a->items == b->items ? "same" : "differ",
+                    a->data == b->data ? "same" : "differ", a->data ? (unsigned long)a->data->len : 0,
+                    b->data ? (unsigned long)b->data->len : 0);
+            if (a->data && b->data && a->data->len == b->data->len) {
+                uint32_t q;
+                for (q = 0; q < a->data->len && a->data->b[q] == b->data->b[q]; q++)
+                    ;
+                fprintf(stderr, "crash:     first byte apart %lu: %02x, not %02x\n", (unsigned long)q,
+                        q < a->data->len ? a->data->b[q] : 0, q < a->data->len ? b->data->b[q] : 0);
+                {
+                    uint32_t lo = 0, nn = 0, run0 = 0;
+                    int in = 0, okb, m2;
+                    for (q = 0; q <= a->data->len; q++) {
+                        okb = q == a->data->len || a->data->b[q] == b->data->b[q];
+                        for (m2 = cut_low; !okb && m2 <= j + 3 && m2 <= nops; m2++) {
+                            const struct sent *o2 = snap_find(&ops[m2].after, b->id);
+                            if (o2 && o2->data && q < o2->data->len && o2->data->b[q] == a->data->b[q])
+                                okb = 1;
+                        }
+                        if (!okb && !in) {
+                            in = 1;
+                            lo = q;
+                        } else if (okb && in) {
+                            in = 0;
+                            if (nn++ < 6)
+                                fprintf(stderr, "crash:     bytes %lu-%lu in no state\n", (unsigned long)lo,
+                                        (unsigned long)q - 1);
+                            run0 += q - lo;
+                        }
+                    }
+                    fprintf(stderr, "crash:     %lu bytes in no state\n", (unsigned long)run0);
+                }
+            }
+            return;
+        }
+    }
+    if (d->n != s->n)
+        fprintf(stderr, "crash:   vs state %d: %d entries, not %d\n", j, d->n, s->n);
 }
 
 /* Entries of d that differ from both state j and state k's, where j and k agree on them: damage past the
@@ -725,7 +810,8 @@ static unsigned long cuts[O_NTYPES], bad[O_NTYPES], kinds[O_NTYPES][F_NKINDS], l
 static unsigned long total_cuts, total_bad, shown, mode_cuts[4], mode_bad[4];
 static const char *const MODE[4] = { "in order, none of it", "in order, a prefix", "in order, some sectors",
                                      "reordered since the barrier" };
-static int verbose, sync_each;
+static int verbose, sync_each, dump_writes;
+static long keep_at = -1;        /* -k: the reordered cut at this write saved to crash-cut.img */
 static unsigned long seed_now;
 
 static void finding(int optype, int kind, size_t at, const char *mode, const char *why)
@@ -747,10 +833,8 @@ static void check_cut(int k, int from, size_t at, int mi)
     struct findings f;
     unsigned long errors;
     int t = ops[k].type, j, r = 1, rr, err, broke = 0;
-    static uint8_t *saved;
 
-    if (!saved && !(saved = malloc((size_t)SECTORS * OOFS_SECTOR)))
-        exit(2);
+    cut_low = from;
     total_cuts++;
     cuts[t]++;
     mode_cuts[mi]++;
@@ -765,7 +849,6 @@ static void check_cut(int k, int from, size_t at, int mi)
     }
 
     /* 2. it mounts */
-    memcpy(saved, cut_img, (size_t)SECTORS * OOFS_SECTOR);
     oofs_init(&c, &cdev, oofs_hostclock, &clk, nodes_cut, OOFS_NODE_MAX);
     err = oofs_mount(&c, OOFS_MOUNT_NOATIME);
     if (err) {
@@ -775,7 +858,7 @@ static void check_cut(int k, int from, size_t at, int mi)
         mode_bad[mi]++;
         return;
     }
-    if (memcmp(saved, cut_img, (size_t)SECTORS * OOFS_SECTOR))
+    if (c.log_replayed)
         replays++;
 
     /* 3. its contents are a state the promise allows */
@@ -792,6 +875,14 @@ static void check_cut(int k, int from, size_t at, int mi)
         if (r == 1) {
             int n = beyond(&d, from, k);
             finding(t, n ? F_BEYOND : F_STATE, at, mode, 0);
+            if (verbose) {
+                fprintf(stderr, "crash:   states %d to %d allowed\n", from, k);
+                for (j = from + 1; j <= k; j++)
+                    fprintf(stderr, "crash:   op %d: %s, ID %lu, at %lu, %lu bytes\n", j, OPNAME[ops[j].type],
+                            (unsigned long)ops[j].id, (unsigned long)ops[j].off, (unsigned long)ops[j].len);
+                for (j = k; j >= from; j--)
+                    explain(&d, j);
+            }
             broke = 1;
         } else if (r == 2) {
             finding(t, F_COUNTERS, at, mode, 0);
@@ -920,6 +1011,9 @@ static int run(unsigned long seed, unsigned long nop, unsigned long ncuts)
         return 2;
     }
     memcpy(base, R.img, (size_t)SECTORS * OOFS_SECTOR);
+    if (dump_writes)
+        printf("crash: seed %lu: log at sector %lu, %u sectors used, descriptors of %u\n", seed,
+               (unsigned long)v.log_lba, v.log_lim, v.log_desc);
     memset(&ops[0], 0, sizeof ops[0]);
     if (snap_take(&v, &ops[0].after)) {
         fprintf(stderr, "crash: the new volume can't be read\n");
@@ -966,6 +1060,21 @@ static int run(unsigned long seed, unsigned long nop, unsigned long ncuts)
         }
     }
 
+    if (dump_writes) {
+        size_t bi = 0;
+        for (i = 0; i < R.nw; i++) {
+            while (bi < R.nbar && R.bar[bi] == i) {
+                printf("crash: seed %lu: barrier\n", seed);
+                bi++;
+            }
+            const uint8_t *q = R.pool + R.w[i].at;
+            printf("crash: seed %lu: write %lu, op %d (%s): sector %lu, %lu sectors: %02x%02x%02x%02x %02x%02x%02x%02x "
+                   "%02x%02x%02x%02x %02x%02x%02x%02x\n", seed, (unsigned long)i, op_of(i),
+                   OPNAME[ops[op_of(i)].type], (unsigned long)R.w[i].lba, (unsigned long)R.w[i].count, q[0], q[1],
+                   q[2], q[3], q[16], q[17], q[18], q[19], q[20], q[21], q[22], q[23], q[24], q[25], q[26], q[27]);
+        }
+    }
+
     /* the cut points: every write, or ncuts of them at random */
     if (ncuts && ncuts < R.nw) {
         chosen = calloc(R.nw, 1);
@@ -1009,6 +1118,18 @@ static int run(unsigned long seed, unsigned long nop, unsigned long ncuts)
                     for (s = 0; s < R.w[w].count; s++)
                         if (rnd(2))
                             apply_sector(cut_img, w, s);
+                if ((long)i == keep_at) {
+                    FILE *fp = fopen("crash-cut.img", "wb");
+                    if (fp) {
+                        fwrite(cut_img, OOFS_SECTOR, SECTORS, fp);
+                        fclose(fp);
+                    }
+                    fp = fopen("crash-landed.img", "wb");
+                    if (fp) {
+                        fwrite(landed, OOFS_SECTOR, SECTORS, fp);
+                        fclose(fp);
+                    }
+                }
                 check_cut(kk, durable_before(i), i, 3);
             }
         }
@@ -1033,6 +1154,10 @@ int main(int argc, char **argv)
             verbose = 1;
         else if (!strcmp(argv[i], "-S"))
             sync_each = 1;
+        else if (!strcmp(argv[i], "-w"))
+            dump_writes = 1;
+        else if (i + 1 < argc && !strcmp(argv[i], "-k"))
+            keep_at = strtol(argv[++i], 0, 0);
         else if (i + 1 < argc && !strcmp(argv[i], "-s"))
             seed = strtoul(argv[++i], 0, 0);
         else if (i + 1 < argc && !strcmp(argv[i], "-r"))
@@ -1042,7 +1167,7 @@ int main(int argc, char **argv)
         else if (i + 1 < argc && !strcmp(argv[i], "-c"))
             ncuts = strtoul(argv[++i], 0, 0);
         else {
-            fprintf(stderr, "usage: crash [-s seed] [-r runs] [-n ops] [-c cuts] [-S] [-v]\n");
+            fprintf(stderr, "usage: crash [-s seed] [-r runs] [-n ops] [-c cuts] [-S] [-w] [-k write] [-v]\n");
             return 2;
         }
     }
@@ -1090,6 +1215,6 @@ int main(int argc, char **argv)
     }
     for (i = 0; i < 4; i++)
         printf("crash: %-30s %6lu cuts, %6lu broke a rule\n", MODE[i], mode_cuts[i], mode_bad[i]);
-    printf("crash: %lu cuts were replayed at mount\n", replays);
+    printf("crash: %lu cuts had transactions to replay at mount\n", replays);
     return total_bad ? 1 : 0;
 }

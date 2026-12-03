@@ -4,8 +4,9 @@
 # registry, and prints the library's object sizes. Any failure stops it with a non-zero status. It needs no Docker
 # and no FUSE: oofs-fuse's tests, which need both, are tools/fuse-check.sh's (README.md, "The Docker route").
 #
-#   tools/check.sh            the gate: a quick model test and a short fuzz run
-#   tools/check.sh --long     the same, then the model test at length and 10 minutes of fuzzing (sanitizer build)
+#   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
+#   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
+#                             minutes of fuzzing (sanitizer build)
 set -eu
 long=0
 [ "${1:-}" = "--long" ] && long=1
@@ -17,7 +18,7 @@ step() { printf '\n== %s\n' "$*"; }
 step "build (rel -Os, san -fsanitize=address,undefined)"
 make --no-print-directory -s all
 
-step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), metadata (meta), oofs-fuse's mapping (fmap)"
+step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), metadata (meta), the intent log (log), oofs-fuse's mapping (fmap)"
 build/rel/unit
 build/san/unit
 build/rel/btree
@@ -26,12 +27,18 @@ build/rel/files
 build/san/files
 build/rel/meta
 build/san/meta
+build/rel/log
+build/san/log
 build/rel/fmap
 build/san/fmap
 
 step "model test (seeded: liboofs against a model in memory) and fuzzer (damaged images, sanitizer build)"
 build/san/model -r 2 -n 3000
 build/san/fuzz -i 3000
+
+step "power cuts (seeded: every write of short runs cut, torn and reordered; the promise checked after each)"
+build/rel/crash -r 8 -n 40
+build/san/crash -r 1 -n 40
 
 step "tool tests: mkfs.oofs, fsck.oofs, the golden images"
 python3 -I tests/test_tools.py --bin build/rel
@@ -45,8 +52,10 @@ step "library object sizes (-Os, host gcc: a trend, not the 65C816's figure)"
 size $(ls build/rel/lib/*.o | sort)
 
 if [ "$long" = 1 ]; then
-    step "long runs: the model test at length, then fuzzing for 10 minutes"
+    step "long runs: the model test at length, power cuts at length, then fuzzing for 10 minutes"
     build/rel/model -r 20 -n 40000 -s 1000
+    build/rel/crash -r 40 -n 60 -s 1000
+    build/rel/crash -r 20 -n 400 -c 400 -s 2000
     build/san/fuzz -t 600 -s "$(date +%s)"
 fi
 
