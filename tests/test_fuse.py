@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """oofs-fuse's smoke test, through the kernel: make a volume, mount it, write and read files and folders with
-ordinary system calls, check what the design maps (inodes, modes, dates, names) and what a volume refuses, unmount,
-and fsck.oofs clean. Also: read-only and noatime mounts, the image's lock, a file unlinked while open, and an
-unclean volume mounted again.
+ordinary system calls, check what the design maps (inodes, modes, dates, names, and F5's extended attributes and
+types by extension) and what a volume refuses, unmount, and fsck.oofs clean. Also: read-only and noatime mounts,
+the image's lock, a file unlinked while open, and an unclean volume mounted again.
 
     python3 -I tests/test_fuse.py --bin build/rel
 
@@ -108,6 +108,31 @@ def renameat2(old, new, flags):
     AT_FDCWD = -100
     r = libc.renameat2(AT_FDCWD, old.encode(), AT_FDCWD, new.encode(), flags)
     return ctypes.get_errno() if r else 0
+
+
+def xerr(fn, path, *args):
+    """The errno an os.*xattr call fails with, or 0."""
+    try:
+        fn(path, *args)
+    except OSError as e:
+        return e.errno
+    return 0
+
+
+def xget(path, name):
+    try:
+        return os.getxattr(path, name)
+    except OSError as e:
+        return e.errno
+
+
+def getxattr_sized(path, name, size):
+    """getxattr(2) with a buffer of size bytes: (its result, errno)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.getxattr.restype = ctypes.c_ssize_t
+    buf = ctypes.create_string_buffer(max(size, 1))
+    r = libc.getxattr(path.encode(), name.encode(), buf if size else None, ctypes.c_size_t(size))
+    return r, ctypes.get_errno() if r < 0 else 0
 
 
 # ---- the tests ----
@@ -261,8 +286,7 @@ def test_mapping(v, uid, gid, umask):
     os.unlink(v.p("statfs-file"))
 
     check(errno_of(os.setxattr, v.p("m"), "user.x", b"1") in (errno.ENOTSUP, errno.EOPNOTSUPP),
-          "extended attributes: ENOTSUP (F5's)")
-    check(errno_of(os.listxattr, v.p("m")) in (errno.ENOTSUP, errno.EOPNOTSUPP), "listxattr: ENOTSUP")
+          "an extended attribute the volume doesn't map: ENOTSUP")
 
 
 def test_refusals(v):
@@ -312,6 +336,124 @@ def test_orphans(v):
     f.close()
 
 
+def test_xattrs(v):
+    """F5: the user.oofs.* attributes, the attribute stream's items, types by extension, and the refusals."""
+    os.mkdir(v.p("x"))
+    write(v.p("x", "notes.txt"), b"text")
+    write(v.p("x", "data"), b"\0")
+    write(v.p("x", "song.tmp"), b"psid")
+    f = v.p("x", "notes.txt")
+
+    # types by extension, on create and on a rename
+    check(xget(f, "user.oofs.type") == b"TEXT", "a .txt file made is TEXT")
+    check(xget(v.p("x", "data"), "user.oofs.type") == b"BINA", "a file with no extension is BINA")
+    check(xget(f, "user.oofs.creator") == errno.ENODATA, "no creator: ENODATA")
+    os.rename(v.p("x", "song.tmp"), v.p("x", "song.sid"))
+    check(xget(v.p("x", "song.sid"), "user.oofs.type") == b"SIDF",
+          "renamed from .tmp to .sid: the type the old extension gave follows the new one")
+    os.setxattr(v.p("x", "song.sid"), "user.oofs.type", b"mydb")
+    os.rename(v.p("x", "song.sid"), v.p("x", "song.txt"))
+    check(xget(v.p("x", "song.txt"), "user.oofs.type") == b"mydb", "a type given is kept on a rename")
+    os.setxattr(f, "user.oofs.type", b"ZIP")
+    check(xget(f, "user.oofs.type") == b"ZIP ", "a short code is padded with spaces")
+    check(xerr(os.setxattr, f, "user.oofs.type", b"TOOLONG") == errno.E2BIG, "a code past 4 bytes: E2BIG")
+    os.setxattr(f, "user.oofs.creator", b"OODS")
+    check(xget(f, "user.oofs.creator") == b"OODS", "a creator set")
+    os.removexattr(f, "user.oofs.creator")
+    check(xget(f, "user.oofs.creator") == errno.ENODATA, "a creator removed")
+    os.setxattr(f, "user.oofs.type", b"TEXT")
+
+    # items
+    os.setxattr(f, "user.oofs.a.CMNT", b"a comment")
+    os.setxattr(f, "user.oofs.a.app1", b"")
+    check(xget(f, "user.oofs.a.CMNT") == b"a comment", "an item set and read")
+    check(xget(f, "user.oofs.a.app1") == b"", "an empty item")
+    check(xget(f, "user.oofs.a.NONE") == errno.ENODATA, "no such item: ENODATA")
+    big = os.urandom(65536)
+    os.setxattr(f, "user.oofs.a.PREV", big)
+    check(xget(f, "user.oofs.a.PREV") == big, "an item at the limit, 65,536 bytes")
+    check(xerr(os.setxattr, f, "user.oofs.a.PREV", big + b"x") == errno.E2BIG, "an item past the limit: E2BIG")
+    r, e = getxattr_sized(f, "user.oofs.a.CMNT", 4)
+    check(r == -1 and e == errno.ERANGE, "a buffer too small: ERANGE")
+    r, e = getxattr_sized(f, "user.oofs.a.CMNT", 0)
+    check(r == 9, "a size asked: the value's length")
+    check(xerr(os.setxattr, f, "user.oofs.a.CMNT", b"x", os.XATTR_CREATE) == errno.EEXIST, "XATTR_CREATE: EEXIST")
+    check(xerr(os.setxattr, f, "user.oofs.a.NEW", b"x", os.XATTR_REPLACE) == errno.ENODATA,
+          "XATTR_REPLACE of none: ENODATA")
+    check(xerr(os.setxattr, f, "user.oofs.a.TOOLONG", b"x") == errno.EINVAL, "an item's tag past 4: EINVAL")
+    os.removexattr(f, "user.oofs.a.PREV")
+    check(xerr(os.removexattr, f, "user.oofs.a.PREV") == errno.ENODATA, "removed twice: ENODATA")
+
+    # flags, with their rules; LOCKED shows as the write bits
+    os.setxattr(f, "user.oofs.flags", b"hidden,archived")
+    check(xget(f, "user.oofs.flags") == b"hidden,archived", "flags set as words")
+    check(xerr(os.setxattr, f, "user.oofs.flags", b"shiny") == errno.EINVAL, "a word that isn't a flag: EINVAL")
+    check(xerr(os.setxattr, f, "user.oofs.flags", b"bundle") == errno.EINVAL, "bundle on a file: EINVAL")
+    check(xerr(os.setxattr, f, "user.oofs.flags", b"customicon") == errno.EINVAL, "customicon with no ICON: EINVAL")
+    os.setxattr(f, "user.oofs.a.ICON", b"pixels")
+    os.setxattr(f, "user.oofs.flags", b"customicon,locked")
+    check(os.stat(f).st_mode & 0o222 == 0, "locked by user.oofs.flags: the write bits clear")
+    os.removexattr(f, "user.oofs.a.ICON")
+    check(xget(f, "user.oofs.flags") == b"locked", "ICON removed: customicon cleared")
+    os.setxattr(f, "user.oofs.flags", b"")
+    check(xget(f, "user.oofs.flags") == errno.ENODATA and os.stat(f).st_mode & 0o200,
+          "no flags: ENODATA, and writable again")
+    os.setxattr(v.p("x"), "user.oofs.flags", b"bundle")
+    check(xget(v.p("x"), "user.oofs.flags") == b"bundle", "bundle on a folder")
+    os.removexattr(v.p("x"), "user.oofs.flags")
+
+    # Finder info, the creation and backup dates
+    fi = bytes(range(1, 33))
+    os.setxattr(f, "user.oofs.finder", fi)
+    check(xget(f, "user.oofs.finder") == fi, "Finder info, 32 bytes as they are")
+    check(xerr(os.setxattr, f, "user.oofs.finder", fi + b"x") == errno.E2BIG, "Finder info past 32: E2BIG")
+    crt = xget(f, "user.oofs.crtime")
+    check(isinstance(crt, bytes) and len(crt) == 19, "a creation date as text: %r" % (crt,))
+    os.setxattr(f, "user.oofs.crtime", b"2001-02-03 04:05:07")
+    check(xget(f, "user.oofs.crtime") == b"2001-02-03 04:05:06", "the creation date set, at two-second steps")
+    check(xerr(os.setxattr, f, "user.oofs.crtime", b"soon") == errno.EINVAL, "a date that isn't one: EINVAL")
+    check(xget(f, "user.oofs.backup") == errno.ENODATA, "no backup date")
+    os.setxattr(f, "user.oofs.backup", b"2026-12-03 10:00:00")
+    check(xget(f, "user.oofs.backup") == b"2026-12-03 10:00:00", "the backup date set")
+    check(len(xget(f, "user.oofs.a.BKUP")) == 4, "the backup date is the item BKUP")
+
+    # the change counter: a folder's, read only, not listed
+    c0 = int(xget(v.p("x"), "user.oofs.change"))
+    write(v.p("x", "new"), b"")
+    check(int(xget(v.p("x"), "user.oofs.change")) > c0, "a folder's change counter moves with an entry")
+    check(xerr(os.setxattr, v.p("x"), "user.oofs.change", b"1") == errno.EPERM, "the counter is read only")
+    check(xget(f, "user.oofs.change") == errno.ENODATA, "a file has no change counter")
+
+    # the list: items first, the flags last; change not listed
+    os.setxattr(f, "user.oofs.flags", b"archived")
+    names = os.listxattr(f)
+    check(names == ["user.oofs.a.BKUP", "user.oofs.a.CMNT", "user.oofs.a.app1", "user.oofs.type",
+                    "user.oofs.finder", "user.oofs.crtime", "user.oofs.backup", "user.oofs.flags"],
+          "listxattr's names and order: %r" % (names,))
+    check("user.oofs.change" not in os.listxattr(v.p("x")), "a folder's counter isn't listed")
+
+    # refusals: other names and namespaces
+    check(xget(f, "user.other") == errno.ENODATA, "an unmapped user.* name: ENODATA")
+    check(xerr(os.setxattr, f, "user.other", b"x") == errno.ENOTSUP, "an unmapped user.* name set: ENOTSUP")
+    check(xerr(os.setxattr, f, "trusted.x", b"x") == errno.ENOTSUP, "trusted.*: ENOTSUP")
+    check(xerr(os.setxattr, f, "security.x", b"x") == errno.ENOTSUP, "security.*: ENOTSUP")
+    check(xget(f, "trusted.x") == errno.ENOTSUP, "trusted.* read: ENOTSUP")
+
+    # setfattr and getfattr
+    r = subprocess.run(["setfattr", "-n", "user.oofs.a.CMNT", "-v", "from setfattr", f], capture_output=True,
+                       text=True)
+    check(r.returncode == 0, "setfattr: %s" % r.stderr)
+    r = subprocess.run(["getfattr", "--only-values", "-n", "user.oofs.a.CMNT", f], capture_output=True)
+    check(r.returncode == 0 and r.stdout == b"from setfattr", "getfattr reads it: %r" % r.stdout)
+    r = subprocess.run(["getfattr", "-d", "-m", "-", f], capture_output=True, text=True)
+    check(r.returncode == 0 and 'user.oofs.type="TEXT"' in r.stdout and 'user.oofs.a.CMNT="from setfattr"' in r.stdout
+          and "user.oofs.flags" not in r.stdout, "getfattr -d dumps them (an item set cleared archived): %r" % r.stdout)
+    r = subprocess.run(["setfattr", "-x", "user.oofs.a.CMNT", f], capture_output=True, text=True)
+    check(r.returncode == 0 and xget(f, "user.oofs.a.CMNT") == errno.ENODATA, "setfattr -x removes")
+    r = subprocess.run(["getfattr", "-n", "user.oofs.a.NONE", f], capture_output=True, text=True)
+    check(r.returncode != 0 and "No such attribute" in r.stderr, "getfattr of none: %r" % r.stderr)
+
+
 def test_volume(bindir, tmp):
     uid, gid, umask = 1234, 2345, 0o027
     v = Vol(bindir, tmp, "smoke")
@@ -321,6 +463,7 @@ def test_volume(bindir, tmp):
         test_mapping(v, uid, gid, umask)
         test_refusals(v)
         test_orphans(v)
+        test_xattrs(v)
         r = v.mount(expect=1)
         check(r.returncode != 0 and "in use" in r.stderr, "a second mount of the image is refused: %r" % r.stderr)
         r = v.fsck()
@@ -353,6 +496,8 @@ def test_options(bindir, tmp):
     check(read(v.p("f")) == b"data", "ro: reads")
     check(errno_of(write, v.p("g"), b"") == errno.EROFS, "ro: create is EROFS")
     check(errno_of(os.unlink, v.p("f")) == errno.EROFS, "ro: unlink is EROFS")
+    check(xget(v.p("f"), "user.oofs.type") == b"BINA", "ro: an attribute reads")
+    check(xerr(os.setxattr, v.p("f"), "user.oofs.a.CMNT", b"x") == errno.EROFS, "ro: setxattr is EROFS")
     v.unmount()
     check(read(v.img) == before, "ro: the image is unchanged")
 

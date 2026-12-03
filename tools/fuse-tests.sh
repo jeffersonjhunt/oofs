@@ -8,17 +8,20 @@
 #   fsx        random reads, writes and truncates against a copy in memory (--long: at length)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
 #              unpacking cc65's source tarball and comparing it; building cc65 on the volume
+#   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
+#              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
+#              (but ARCHIVED after tar, which writes a file's data after its attributes)
 set -eu
 long=0
 parts=""
 for a in "$@"; do
     case "$a" in
     --long) long=1 ;;
-    smoke|pjdfstest|fsx|workloads) parts="$parts $a" ;;
+    smoke|pjdfstest|fsx|workloads|xattrs) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
-[ -n "$parts" ] || parts="smoke pjdfstest fsx workloads"
+[ -n "$parts" ] || parts="smoke pjdfstest fsx workloads xattrs"
 
 cd /src
 R=/src/build/rel
@@ -160,6 +163,60 @@ workloads)
     echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
     umnt "$W/work.oofs"
     clean "$W/work.oofs" "building cc65"
+    elapsed "$t0"
+    ;;
+xattrs)
+    step "xattrs: cp -a on the volume, and tar --xattrs to another, keep every user.oofs.* attribute"
+    t0=$(date +%s)
+    vol "$W/xa.oofs" 64M
+    mnt "$W/xa.oofs"
+    S=$MNT/src
+    mkdir -p "$S/Docs.app/RES" "$S/empty"
+    printf 'plain text\n' > "$S/readme.txt"
+    head -c 300000 /dev/urandom > "$S/Docs.app/RES/blob.bin"
+    printf 'sid' > "$S/tune.sid"
+    printf 'x' > "$S/locked.c"
+    printf 'pic' > "$S/icon.png"
+    setfattr -n user.oofs.flags -v bundle "$S/Docs.app"
+    setfattr -n user.oofs.type -v APPL "$S/Docs.app"
+    setfattr -n user.oofs.creator -v OODS "$S/Docs.app"
+    setfattr -n user.oofs.a.CMNT -v "a bundle's comment" "$S/Docs.app"
+    setfattr -n user.oofs.a.CMNT -v "read me first" "$S/readme.txt"
+    setfattr -n user.oofs.finder -v 0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 "$S/readme.txt"
+    setfattr -n user.oofs.crtime -v "2001-02-03 04:05:06" "$S/readme.txt"
+    setfattr -n user.oofs.backup -v "2026-12-01 12:00:00" "$S/readme.txt"
+    setfattr -n user.oofs.flags -v archived "$S/readme.txt"
+    setfattr -n user.oofs.creator -v OAMP "$S/tune.sid"
+    setfattr -n user.oofs.a.PREV -v "0x$(head -c 40000 /dev/urandom | od -An -tx1 -v | tr -d ' \n')" "$S/tune.sid"
+    setfattr -n user.oofs.a.ICON -v 0x00ff00ff "$S/icon.png"
+    setfattr -n user.oofs.flags -v customicon,hidden "$S/icon.png"
+    setfattr -n user.oofs.a.app1 -v "" "$S/empty"
+    chmod a-w "$S/locked.c"
+    dump() { (cd "$1" && getfattr -R -d -m - -e hex . 2>/dev/null); }
+    dump "$S" > "$W/xa-src.txt"
+    n=$(grep -c '^user\.oofs' "$W/xa-src.txt")
+    grep -q 'user.oofs.flags=0x6c6f636b6564' "$W/xa-src.txt" || { echo "FAIL: locked.c's flags" >&2; exit 1; }
+
+    cp -a "$S" "$MNT/copy"
+    dump "$MNT/copy" > "$W/xa-copy.txt"
+    diff "$W/xa-src.txt" "$W/xa-copy.txt" || { echo "FAIL: cp -a changed the attributes" >&2; exit 1; }
+    diff -r "$S" "$MNT/copy"
+    echo "   cp -a on the volume: $n attributes the same, and the bytes"
+    tar --xattrs --xattrs-include='user.*' -cf "$W/xa.tar" -C "$MNT" src
+    umnt "$W/xa.oofs"
+    clean "$W/xa.oofs" "cp -a"
+
+    vol "$W/xb.oofs" 64M
+    mnt "$W/xb.oofs"
+    tar --xattrs --xattrs-include='user.*' -xf "$W/xa.tar" -C "$MNT"
+    dump "$MNT/src" > "$W/xa-tar.txt"
+    # tar sets a file's attributes before it writes the data, and a data change clears ARCHIVED (the flag's rule):
+    # readme.txt's flags, archived alone, are the one attribute a restore doesn't keep
+    grep -v '^user\.oofs\.flags=0x6172636869766564$' "$W/xa-src.txt" > "$W/xa-src-noarc.txt"
+    diff "$W/xa-src-noarc.txt" "$W/xa-tar.txt" || { echo "FAIL: tar --xattrs changed the attributes" >&2; exit 1; }
+    echo "   tar --xattrs to a second volume: the same $((n - 1)) attributes, ARCHIVED cleared by the data's write"
+    umnt "$W/xb.oofs"
+    clean "$W/xb.oofs" "tar --xattrs"
     elapsed "$t0"
     ;;
 esac

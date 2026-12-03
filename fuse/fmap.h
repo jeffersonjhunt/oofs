@@ -31,4 +31,34 @@ mode_t fmap_mode(uint16_t kind, uint16_t flags, mode_t umask_bits);
 /* The flags after a chmod to mode: LOCKED set when it has no write bit, cleared when it has one. */
 uint16_t fmap_chmod(uint16_t flags, mode_t mode);
 
+/* ---- Extended attributes (F5; README.md, "Extended attributes") ---- */
+
+/* What an xattr name is: another namespace's (ENOTSUP), a user.* name the volume doesn't map, one of the
+ * user.oofs.* fields, or an item of the attribute stream (user.oofs.a.TAG, the tag in tag) or a name like one whose
+ * tag isn't valid. */
+enum fmap_xattr {
+    FX_OTHER_NS, FX_USER_OTHER, FX_BAD_ITEM, FX_ITEM,
+    FX_TYPE, FX_CREATOR, FX_FLAGS, FX_FINDER, FX_CRTIME, FX_BACKUP, FX_CHANGE
+};
+#define FMAP_ITEM_PREFIX "user.oofs.a."
+#define FMAP_BACKUP_TAG  "BKUP"         /* the attribute stream's item that keeps the backup date (point 41) */
+/* The name's kind; for FX_ITEM, its tag (1-4 characters, padded with spaces) in tag. */
+int fmap_xattr_name(const char *name, uint8_t *tag);
+/* An item's name, user.oofs.a.TAG with the tag's trailing spaces left off, NUL-terminated (out holds 17 bytes):
+ * its length. */
+size_t fmap_item_name(const uint8_t *tag, char *out);
+
+/* The flags as words, "locked,hidden,..." in the order of their bits, NUL-terminated (out holds 64): its length. */
+size_t fmap_flags_text(uint16_t flags, char *out);
+/* Words separated by commas (spaces around them ignored; empty: none) as flags: 0, or -EINVAL for a word that
+ * isn't a flag's. */
+int fmap_flags_parse(const char *s, size_t n, uint16_t *flags);
+/* A date as "YYYY-MM-DD HH:MM:SS", the volume's own (local) time, NUL-terminated (out holds 20): its length. */
+size_t fmap_date_text(uint32_t date, char *out);
+/* "YYYY-MM-DD HH:MM:SS" (or with 'T' between), a trailing newline ignored, as a date: 0, or -EINVAL unless a date
+ * from 1980 to 2107 (an odd second is rounded down). */
+int fmap_date_parse(const char *s, size_t n, uint32_t *date);
+/* A type or creator from 0-4 bytes, padded with spaces (0 bytes: none, four 0 bytes): 0, or -E2BIG past 4. */
+int fmap_code_parse(const char *s, size_t n, uint8_t *code);
+
 #endif

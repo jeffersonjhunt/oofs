@@ -7,7 +7,7 @@
 #
 #   tools/fuse-check.sh                    everything, quick fsx
 #   tools/fuse-check.sh --long             fsx at length too
-#   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads
+#   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs
 #
 # The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, no network, and is removed when it exits
 # (--rm); a mount inside it ends with it. Tools/check.sh is the quick gate without Docker.

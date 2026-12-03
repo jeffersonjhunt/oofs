@@ -1,6 +1,7 @@
 /* fmap.c: F4's host tests of what oofs-fuse turns between Linux and the volume, without FUSE: names from UTF-8
  * and back with the errno each refusal gets, the library's errors as errno values, dates through the host's zone
- * at two-second steps and clamped to the format's range, and the mode bits with the LOCKED flag. */
+ * at two-second steps and clamped to the format's range, and the mode bits with the LOCKED flag; and F5's: the
+ * extended attributes' names and their values' forms (flags as words, dates as text, codes). */
 #define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <stdio.h>
@@ -120,12 +121,84 @@ static void test_modes(void)
     CHECK_EQ(fmap_chmod(OOFS_FL_ARCHIVED, 0755), OOFS_FL_ARCHIVED);
 }
 
+static void test_xattrs(void)
+{
+    uint8_t tag[4], code[4];
+    char out[64];
+    uint16_t fl;
+    uint32_t d;
+    struct oofs_tm t = { 2026, 12, 3, 9, 8, 7 };
+
+    /* names */
+    CHECK_EQ(fmap_xattr_name("security.selinux", tag), FX_OTHER_NS);
+    CHECK_EQ(fmap_xattr_name("trusted.x", tag), FX_OTHER_NS);
+    CHECK_EQ(fmap_xattr_name("system.posix_acl_access", tag), FX_OTHER_NS);
+    CHECK_EQ(fmap_xattr_name("user.xdg.origin.url", tag), FX_USER_OTHER);
+    CHECK_EQ(fmap_xattr_name("user.oofs.other", tag), FX_USER_OTHER);
+    CHECK_EQ(fmap_xattr_name("user.oofs.type", tag), FX_TYPE);
+    CHECK_EQ(fmap_xattr_name("user.oofs.creator", tag), FX_CREATOR);
+    CHECK_EQ(fmap_xattr_name("user.oofs.flags", tag), FX_FLAGS);
+    CHECK_EQ(fmap_xattr_name("user.oofs.finder", tag), FX_FINDER);
+    CHECK_EQ(fmap_xattr_name("user.oofs.crtime", tag), FX_CRTIME);
+    CHECK_EQ(fmap_xattr_name("user.oofs.backup", tag), FX_BACKUP);
+    CHECK_EQ(fmap_xattr_name("user.oofs.change", tag), FX_CHANGE);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a.CMNT", tag), FX_ITEM);
+    CHECK_EQ(memcmp(tag, "CMNT", 4), 0);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a.ZIP", tag), FX_ITEM);   /* padded with spaces */
+    CHECK_EQ(memcmp(tag, "ZIP ", 4), 0);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a.", tag), FX_BAD_ITEM);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a.TOOLONG", tag), FX_BAD_ITEM);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a. abc", tag), FX_BAD_ITEM);
+    CHECK_EQ(fmap_xattr_name("user.oofs.a.\xe9t\xe9", tag), FX_BAD_ITEM);
+    CHECK_EQ(fmap_item_name((const uint8_t *)"ZIP ", out), 15);
+    CHECK_EQ(strcmp(out, "user.oofs.a.ZIP"), 0);
+    CHECK_EQ(fmap_item_name((const uint8_t *)"A b ", out), 15);
+    CHECK_EQ(strcmp(out, "user.oofs.a.A b"), 0);
+
+    /* flags */
+    CHECK_EQ(fmap_flags_text(0, out), 0);
+    fmap_flags_text(OOFS_FL_LOCKED | OOFS_FL_CUSTOM_ICON | OOFS_FL_ARCHIVED, out);
+    CHECK_EQ(strcmp(out, "locked,customicon,archived"), 0);
+    CHECK_EQ(fmap_flags_parse("hidden, system ,bundle\n", 23, &fl), 0);
+    CHECK_EQ(fl, OOFS_FL_HIDDEN | OOFS_FL_SYSTEM | OOFS_FL_BUNDLE);
+    CHECK_EQ(fmap_flags_parse("", 0, &fl), 0);
+    CHECK_EQ(fl, 0);
+    CHECK_EQ(fmap_flags_parse("hidden,shiny", 12, &fl), -EINVAL);
+    CHECK_EQ(fmap_flags_parse("HIDDEN", 6, &fl), -EINVAL);
+
+    /* dates: the volume's own time, no zone */
+    oofs_date_pack(&t, &d);
+    CHECK_EQ(fmap_date_text(d, out), 19);
+    CHECK_EQ(strcmp(out, "2026-12-03 09:08:06"), 0);       /* an odd second rounded down */
+    CHECK_EQ(fmap_date_parse("2026-12-03 09:08:06", 19, &d), 0);
+    CHECK_EQ(fmap_date_parse("2026-12-03T09:08:07\n", 20, &d), 0);
+    fmap_date_text(d, out);
+    CHECK_EQ(strcmp(out, "2026-12-03 09:08:06"), 0);
+    CHECK_EQ(fmap_date_parse("1979-12-31 23:59:58", 19, &d), -EINVAL);
+    CHECK_EQ(fmap_date_parse("2026-02-30 00:00:00", 19, &d), -EINVAL);
+    CHECK_EQ(fmap_date_parse("2026-12-03 9:08:06", 18, &d), -EINVAL);
+    CHECK_EQ(fmap_date_parse("yesterday", 9, &d), -EINVAL);
+    CHECK_EQ(fmap_date_text(0, out), 0);
+
+    /* codes */
+    CHECK_EQ(fmap_code_parse("ZIP", 3, code), 0);
+    CHECK_EQ(memcmp(code, "ZIP ", 4), 0);
+    CHECK_EQ(fmap_code_parse("TEXT", 4, code), 0);
+    CHECK_EQ(memcmp(code, "TEXT", 4), 0);
+    CHECK_EQ(fmap_code_parse("    ", 4, code), 0);
+    CHECK_EQ(memcmp(code, "\0\0\0\0", 4), 0);
+    CHECK_EQ(fmap_code_parse("", 0, code), 0);
+    CHECK_EQ(memcmp(code, "\0\0\0\0", 4), 0);
+    CHECK_EQ(fmap_code_parse("TEXTS", 5, code), -E2BIG);
+}
+
 int main(void)
 {
     test_names();
     test_errors();
     test_dates();
     test_modes();
+    test_xattrs();
     printf("fmap: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
