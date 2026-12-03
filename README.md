@@ -30,12 +30,12 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
 | [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table |
 | [`include/oofs_registry.h`](include/oofs_registry.h) | the registry's extension table, for types by extension (generated) |
-| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check` |
-| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`); `oofs_int.h` is the modules' shared internals, not an interface |
+| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check`, groups (`oofs_begin`, `oofs_end`) and the durability promise (at `oofs_sync`) |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`), the intent log (`log.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
-| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
+| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
 | [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx and real workloads; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
@@ -55,7 +55,7 @@ A plain `Makefile` (a C library, two tools and a test binary need nothing CMake 
 
 ```sh
 tools/check.sh      # the gate: both builds, every test, the tables and registry, the object sizes (seconds)
-tools/check.sh --long   # and the model test at length and 10 minutes of fuzzing
+tools/check.sh --long   # and the model test and the power-cut harness at length, and 10 minutes of fuzzing
 tools/fuse-check.sh     # oofs-fuse's tests, in Docker (minutes): see "Mounting on Linux"
 make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
 make test           # the unit and tool tests on both builds
@@ -97,7 +97,9 @@ writes `checked` (points 23-24, 30-31, 35). From F5, `-y` also sets an attribute
 stream that breaks the format's rules (its blocks and overflow records then freed), and clears `CUSTOM_ICON` with no
 `ICON`, a reserved flag bit and `BUNDLE` on a file (point 45). A block owned twice, or a stream that disagrees with
 its length, is reported and left. `fsck.oofs` gives the library a map of a bit a block, so that it marks owners in one pass; the
-library alone uses its second node buffer, a window of blocks a pass.
+library alone uses its second node buffer, a window of blocks a pass. From F6 it finds the intent log first: without
+`-y` it checks the volume as the next mount will see it, through the log's transactions, and says how many; with
+`-y` it writes them to their places first, as a mount would (point 52).
 
 ## Mounting on Linux
 
@@ -125,10 +127,13 @@ unmounted; `-f` keeps it in the foreground and `-d` adds libfuse's trace.
 
 The image is locked (`flock`) while mounted, exclusively for a read-write mount and shared for a read-only one: a
 second read-write mount, `mkfs.oofs` and `fsck.oofs` refuse it ("in use"). A volume not unmounted cleanly is
-mounted anyway (read-write too, unless DAMAGED or LOCKED) with its free count taken again from the bitmap, as the
-library does, and the driver says so; `fsck.oofs` checks the rest. Until F6 the bitmap's cached sector and the
-header are written at `fsync` and at unmount, so a driver killed with writes not yet synced leaves bitmap bits for
-`fsck.oofs -y` to set; the catalog and the data are written as each call makes them.
+mounted anyway (read-write too, unless DAMAGED or LOCKED): the library replays the intent log's transactions and
+takes the free count again from the bitmap, and the driver says how many it replayed. Every request is one
+transaction, a request that is several library calls one group (a create with its type and lock, a rename over a
+file, an unlink that makes the orphan folder, a `setattr` of a size with other fields), so a driver killed, or a
+machine that loses power, leaves each whole or not there, in order, and nothing that returned before the last
+`fsync` lost ([format.md](spec/format.md), points 46-48). A volume with no log that wasn't unmounted cleanly is
+refused read-write until `fsck.oofs -y` has seen it (point 50).
 
 **The mapping** (oodos's design record, "The libfuse 3 mapping"):
 
@@ -154,8 +159,9 @@ header are written at `fsync` and at unmount, so a driver killed with writes not
   unmount and which no listing shows.
 - `read`, `write` and `truncate` go straight to the library; a write that fills the volume returns what it wrote
   (a short write) and the next gets `ENOSPC`; a write or truncate past 4 GiB − 1 is `EFBIG`. There are no holes:
-  a write past the end writes the zeros before it. `fsync` (of a file or a folder) is the image's `fsync`, with the
-  bitmap and header written first; `flush` does nothing, every write being on the image already. The kernel's page
+  a write past the end writes the zeros before it. `fsync` (of a file or a folder) is `oofs_sync`, a barrier that
+  makes every request that has returned durable (the image's `fsync`); `flush` does nothing, every write being on
+  the image already. The kernel's page
   cache stands in for a sector cache (`keep_cache`, no writeback cache).
 - `statfs` gives the volume's blocks and free blocks, 255 for a name's length, and as many more files as there
   are free blocks or IDs left, whichever is fewer.
@@ -231,8 +237,9 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
   through the kernel, appends, overwrites, gaps and truncates, readdir's order with `.` and `..`, a 600-entry folder
   emptied while it is read, renames and replacements, every refusal above with its errno, the mapping's owner, mode,
   locked flag, dates and statfs, a file unlinked while open, a second mount and `fsck.oofs` refused while mounted,
-  `ro` and `noatime`, and the daemon killed (after an `fsync`: the next mount recounts and unmounts clean; before
-  one: `fsck.oofs -y` repairs the bitmap); and F5's: types by extension on create and rename, every `user.oofs.*`
+  `ro` and `noatime`, and the daemon killed (F6: after an `fsync`, with writes, a rename over a file, a folder
+  and an item not synced, and in the middle of a stream of writes; each time `fsck.oofs` finds only CLEAN clear,
+  the next mount replays the log, every request that returned is there, and `fsck.oofs` is clean after); and F5's: types by extension on create and rename, every `user.oofs.*`
   attribute set, read, listed in order and removed, an item at 65,536 bytes and one past, short buffers,
   `XATTR_CREATE` and `XATTR_REPLACE`, every refusal above, and `setfattr` and `getfattr`. Each volume ends
   `fsck.oofs` clean.
@@ -265,7 +272,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F3** | files: extents in the record and the overflow tree; read, write, truncate, delete (built) |
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
-| F6 | crash safety: the power-cut harness, ordered writes, and the intent log if the harness shows it is needed |
+| **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built) |
 | F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),
@@ -298,7 +305,7 @@ From the design, so that the code that runs on Linux is the code that runs on th
   fork, nothing to close.
 - **No sector cache in the library:** it is OODOS's, under every driver. Each file call finds the record again by
   its ID (two catalog searches, their root and index nodes read again each time) and writes the record and its
-  parent folder's in place; an overflow lookup reads the extents tree's nodes a sector at a time; a part-sector
+  parent folder's through the intent log; an overflow lookup reads the extents tree's nodes a sector at a time; a part-sector
   write reads its sector first. A caller's cache keeps the trees' upper nodes, the record's leaf, the parent's leaf
   and the sector in part between calls, which turns a small write's six or so node reads into none; on Linux the
   page cache under the image file does that already.
@@ -312,3 +319,15 @@ documentation or any other specification.
 `fsck.oofs` after every test; a model test (random operations against the library and an in-memory model); fuzzing
 mount and `fsck.oofs` with damaged images; a power-cut harness; pjdfstest, fsx and real workloads through FUSE;
 and golden images, one for each format version, read by every build.
+
+**The power-cut harness** (`tests/crash.c`, F6) runs seeded sequences of the model's operations (create, mkdir,
+write, overwrite, a gap, truncate both ways, rename, move, a rename over a file and a create with its type as
+`oofs-fuse` makes them, remove, rmdir, items set and removed, flags and types set, sync) over a device that records
+every write and barrier, on volumes of 512-byte and 1 KiB blocks and 2 and 4 KiB nodes. Then, for every write (or
+a sample, `-c`), it builds the disk a power cut there leaves: the write not done; a prefix of its sectors; any of
+them; and any of the sectors written since the last barrier (a disk that reorders). Each disk must: give
+`fsck.oofs -n` nothing but what a crash may leave (CLEAN clear); mount; hold a state the durability promise allows
+(the operations up to one of those the barriers leave open, each whole, the bytes written over in place allowed
+either way); and after a mount and unmount, fsck clean, and `-y` keeping the contents. It reports what broke by
+operation and by kind of cut, and each operation's writes, sectors and barriers. `-S` syncs after every
+operation; `-w` lists the writes; `-k N` keeps the reordered cut at write *N* as `crash-cut.img`.
