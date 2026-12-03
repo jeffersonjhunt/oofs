@@ -508,7 +508,9 @@ the expected ones, its *n* sectors fit in the log, and its CRC holds; the first 
 must be a sector of the volume from sector 2 on, outside the log; a descriptor that passes its CRC and names one
 that isn't is no crash's doing, and the mount refuses the volume (`fsck.oofs` reports it, and `-y` empties the
 log). Replaying writes each home's latest copy to its place, with a barrier before and after; then the header
-gets the next generation, which makes every transaction in the log old, and the log is empty. A crash during a
+gets the next generation, which makes every transaction in the log old, and the log is empty; and a barrier
+after the header, before the next generation writes over the log: else a crash could leave the old generation's
+first transactions whole and the rest overwritten, and replay those older copies over the newer homes. A crash during a
 replay replays again: the copies are whole sectors, so writing one twice does no harm. A driver empties the log
 the same way (a *checkpoint*) when it fills, and at every unmount: a volume unmounted cleanly has an empty log. A
 read-only mount, and `fsck.oofs` without `-y`, read the volume through the log's transactions and write nothing.

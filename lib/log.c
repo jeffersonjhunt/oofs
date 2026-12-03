@@ -4,7 +4,7 @@
  * bytes (the trees' nodes, the bitmap, the headers) go to the log instead of their places, each sector once (a
  * sector written again overwrites its copy); a read of a sector the log holds gets the log's latest copy. At its
  * end the call commits: the bitmap's cached sector, the trees' header records and the volume header go into the
- * transaction too, and after its sectors a descriptor is written before them: the generation, a sequence number,
+ * transaction too, and after its sectors a descriptor: the generation, a sequence number,
  * each sector's home and a CRC-32C over the descriptor and the sectors (not the header's CRC-32, which can't see
  * a sector that ends in its own CRC-32, as a header copy does). The descriptor makes the transaction count;
  * a crash before the whole of it and its sectors are on the disk leaves a CRC that fails, and the transaction
@@ -13,7 +13,8 @@
  *
  * The log's transactions are written to their places (a checkpoint) when it fills, at unmount and at a mount
  * after a crash: a barrier, each sector's latest copy to its home, a barrier, and the log's header given the next
- * generation, which makes every transaction in it old. A crash during a checkpoint replays the log again.
+ * generation, which makes every transaction in it old, and a barrier. A crash during a checkpoint replays the log
+ * again.
  *
  * A transaction needs no barrier of its own: a descriptor whose sectors didn't all reach the disk fails its CRC,
  * and the mount replays the transactions in order up to the first that fails, so a crash keeps the calls up to
@@ -305,6 +306,10 @@ int oofs_log_reset(struct oofs *v)
     oofs_put32le(b + 8, v->log_gen + 1);
     oofs_put32le(b + LH_CRC, oofs_crc32c(0, b, LH_CRC));
     err = dev_write(v, v->log_lba, 1, b);
+    /* and on the disk before the next generation's first transaction writes over the last one's: else a crash
+     * could replay the old generation's first transactions alone, older copies over the homes just written */
+    if (!err)
+        err = oofs_barrier(v);
     if (err)
         return err;
     v->log_gen++;
