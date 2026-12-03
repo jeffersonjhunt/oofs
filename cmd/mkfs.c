@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "oofs.h"
@@ -160,10 +161,16 @@ int main(int argc, char **argv)
     /* The image: an existing device or file, or a new file when a size is given. */
     if (stat(path, &st) == 0) {
         if (S_ISREG(st.st_mode) && have_size && (uint64_t)st.st_size != size) {
-            if (truncate(path, (off_t)size) < 0) {
+            int fd = open(path, O_RDWR);
+            if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) {
+                fprintf(stderr, "mkfs.oofs: %s: in use (mounted by oofs-fuse?)\n", path);
+                return 1;
+            }
+            if (fd < 0 || ftruncate(fd, (off_t)size) < 0) {
                 fprintf(stderr, "mkfs.oofs: %s: %s\n", path, strerror(errno));
                 return 1;
             }
+            close(fd);
         }
     } else if (errno == ENOENT && have_size) {
         int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
@@ -181,6 +188,10 @@ int main(int argc, char **argv)
     if (oofs_filedev_open(&f, path, 0) < 0) {
         fprintf(stderr, "mkfs.oofs: %s: %s\n", path,
                 errno == EFBIG ? "over 2 TiB, past a 32-bit sector number" : strerror(errno));
+        return 1;
+    }
+    if (oofs_filedev_lock(&f, 1)) {
+        fprintf(stderr, "mkfs.oofs: %s: in use (mounted by oofs-fuse?)\n", path);
         return 1;
     }
     if (!have_size)

@@ -1,7 +1,8 @@
-/* filedev.c: an image file or a whole device as a block device: pread, pwrite, fsync. */
-#define _POSIX_C_SOURCE 200809L
+/* filedev.c: an image file or a whole device as a block device: pread, pwrite, fsync; and its lock. */
+#define _DEFAULT_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -89,4 +90,9 @@ void oofs_filedev_close(struct oofs_filedev *f)
     if (f->fd >= 0)
         close(f->fd);
     f->fd = -1;
+}
+
+int oofs_filedev_lock(struct oofs_filedev *f, int exclusive)
+{
+    return flock(f->fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB);
 }

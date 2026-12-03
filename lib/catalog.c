@@ -585,3 +585,78 @@ int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
     volume_touch(v, now);
     return OOFS_OK;
 }
+
+/* ---- Metadata ---- */
+
+static int date_ok(uint32_t d)
+{
+    return d == 0 || oofs_date_valid(d);
+}
+
+/* Set the 4 bytes at p from src if which has bit; 1 if they changed. */
+static uint8_t put4(uint8_t *p, const uint8_t *src, uint8_t which, uint8_t bit)
+{
+    if (!(which & bit) || !memcmp(p, src, 4))
+        return 0;
+    memcpy(p, src, 4);
+    return 1;
+}
+
+static uint8_t put_date(uint8_t *p, uint32_t d, uint8_t which, uint8_t bit)
+{
+    if (!(which & bit) || oofs_get32le(p) == d)
+        return 0;
+    oofs_put32le(p, d);
+    return 1;
+}
+
+int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e)
+{
+    uint8_t *r, *d, listed = 0, any;
+    uint8_t b[4];
+    uint32_t parent, now;
+    int err = writable(v);
+
+    if (err)
+        return err;
+    if ((which & OOFS_SET_FLAGS) && (e->flags & ~OOFS_FL_KNOWN))
+        return OOFS_EINVAL;
+    if (((which & OOFS_SET_CREATED) && !date_ok(e->created))
+        || ((which & OOFS_SET_MODIFIED) && !date_ok(e->modified))
+        || ((which & OOFS_SET_ACCESSED) && !date_ok(e->accessed)))
+        return OOFS_ERANGE;
+    err = oofs_cat_find(v, id, &r, &d);
+    if (err)
+        return err;
+    if ((which & OOFS_SET_FLAGS) && (e->flags & OOFS_FL_BUNDLE)
+        && oofs_get16le(d + R_KIND) != OOFS_KIND_FOLDER)
+        return OOFS_EINVAL;
+    parent = oofs_get32le(r);
+    if ((which & OOFS_SET_FLAGS) && oofs_get16le(d + R_FLAGS) != e->flags) {
+        oofs_put16le(d + R_FLAGS, e->flags);
+        listed = 1;
+    }
+    listed |= put_date(d + R_CREATED, e->created, which, OOFS_SET_CREATED);
+    listed |= put_date(d + R_MODIFIED, e->modified, which, OOFS_SET_MODIFIED);
+    listed |= put4(d + R_TYPE, e->type, which, OOFS_SET_TYPE);
+    listed |= put4(d + R_CREATOR, e->creator, which, OOFS_SET_CREATOR);
+    if ((which & OOFS_SET_FINDER) && memcmp(d + R_FINDER, e->finder, 32)) {
+        memcpy(d + R_FINDER, e->finder, 32);
+        listed = 1;
+    }
+    oofs_put32le(b, e->accessed);
+    any = (uint8_t)(listed | put4(d + R_ACCESSED, b, which, OOFS_SET_ACCESSED));
+    if (!any)
+        return OOFS_OK;
+    err = oofs_node_write(v, &v->cat, v->path[0].node, v->node);
+    if (err || !listed)
+        return err;
+    now = oofs_now(v);
+    if (parent) {
+        err = oofs_cat_bump(v, parent);
+        if (err)
+            return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
+    }
+    volume_touch(v, now);
+    return OOFS_OK;
+}
