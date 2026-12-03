@@ -495,6 +495,7 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
     uint32_t per = bs > ns ? 1UL << (bs - ns) : 1;           /* nodes a unit */
     uint32_t units = (nodes + per - 1) / per, *length, start, got, old, c0, cn, b, end;
     struct oofs_stream st;
+    uint8_t free_at = 1;
     int last, err;
 
     if (v->mounted != 2)
@@ -521,7 +522,17 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
             return err;
         end++;
     }
-    err = oofs_bm_alloc(v, end, unit, units * unit, &start, &got);
+    /* as a stream's (stream.c, take): on from the end if the block there is free, else a run of all that is
+     * wanted, else the first run of a unit or more */
+    err = end < v->hdr.total_blocks ? oofs_bm_get(v, end, &free_at) : OOFS_OK;
+    if (err)
+        return err;
+    if (end < v->hdr.total_blocks && !free_at)
+        err = oofs_bm_alloc(v, end, unit, units * unit, &start, &got);
+    else
+        err = oofs_bm_alloc(v, end, units * unit, units * unit, &start, &got);
+    if (err == OOFS_ENOSPC && (free_at || units > 1))
+        err = oofs_bm_alloc(v, end, unit, units * unit, &start, &got);
     if (err)
         return err;
     if (got % unit) {
@@ -572,20 +583,21 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
 
 int oofs_tree_reserve(struct oofs *v, struct oofs_tree *t, uint32_t need)
 {
-    uint32_t want;
-    int err, tries = 0;
+    uint32_t want, was;
+    int err;
 
     while (t->free_nodes < need) {
-        if (++tries > 4)
-            return OOFS_ENOSPC;
         want = need - t->free_nodes > GROW_MIN ? need - t->free_nodes : GROW_MIN;
         /* the extents tree has only the header's 8 extents: it grows by its own size at least, so that they reach
          * 2^8 times its first (point 32) */
         if (t->tree == OOFS_TREE_EXTENTS && want < t->nodes)
             want = t->nodes;
+        was = t->nodes;
         err = oofs_tree_grow(v, t, want);
         if (err)
             return err;
+        if (t->nodes == was)
+            return OOFS_ENOSPC;     /* no progress: never, as a growth adds a unit at least */
     }
     return OOFS_OK;
 }
