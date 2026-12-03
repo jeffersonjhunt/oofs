@@ -588,7 +588,7 @@ above states each as a rule.
 18. **The class table** ([registry.md, "The class table"](registry.md#the-class-table)): each type has exactly one
     class (`TEXT`, `IMAG`, `SOND`, `MOVI`, `ARCH`, `EXEC`, `DOCU`, `DATA`), so that a manifest's `OPENWITH` can name
     a class and the Finder can draw a generic icon by class. It lives in the desktop database, never in the catalog
-    record. **Recommend: as stated.** F5 builds to it: `tools/check_registry.py` checks that every type has exactly
+    record. **Decided: as stated.** F5 builds to it: `tools/check_registry.py` checks that every type has exactly
     one registered class, and that registry.md's type table and class table say what `registry.txt` says. The
     library holds no class (a file system has no use for one); a manifest names one as `class:IMAG`, its checks
     F7's.
