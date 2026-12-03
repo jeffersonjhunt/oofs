@@ -1,0 +1,103 @@
+/* mount.c: mount and unmount, as far as F1 goes: the header (read, checked, CLEAN cleared and set) and the
+ * bitmap's cached sector. */
+#include "oofs.h"
+
+int oofs_mount(struct oofs *v, uint8_t flags)
+{
+    struct oofs_hdr *h = &v->hdr;
+    uint32_t count;
+    int err;
+
+    if (v->mounted)
+        return OOFS_EBUSY;
+    err = oofs_hdr_read(v, OOFS_HDR_SECTOR, h);
+    if (err)
+        return err;
+    if (h->copy != 0 || oofs_hdr_check(h, v->dev->sectors, 0))
+        return OOFS_ECORRUPT;
+    if (!v->node || v->node_size < (1UL << h->node_shift))
+        return OOFS_EINVAL;
+    v->bm_lba = 0;
+    v->bm_dirty = 0;
+    v->hdr_dirty = 0;
+    v->bm_hint = 0;
+    v->was_unclean = !(h->volume_flags & OOFS_VF_CLEAN);
+    if (flags & OOFS_MOUNT_RDONLY) {
+        v->mounted = 1;
+        return OOFS_OK;
+    }
+    if (h->volume_flags & OOFS_VF_LOCKED)
+        return OOFS_EROFS;
+    if (h->volume_flags & OOFS_VF_DAMAGED)
+        return OOFS_EDAMAGED;
+    v->mounted = 2;
+    if (v->was_unclean) {
+        /* The free count may be stale after a crash; the bitmap is the truth. */
+        err = oofs_bm_count_free(v, &count);
+        if (err) {
+            v->mounted = 0;
+            return err;
+        }
+        h->free_blocks = count;
+    }
+    h->volume_flags &= (uint16_t)~OOFS_VF_CLEAN;
+    h->writer[0] = v->writer[0];
+    h->writer[1] = v->writer[1];
+    h->writer[2] = v->writer[2];
+    h->writer[3] = v->writer[3];
+    err = oofs_hdr_write(v, h, 0);
+    if (!err)
+        err = oofs_barrier(v);
+    if (err) {
+        v->mounted = 0;
+        return err;
+    }
+    return OOFS_OK;
+}
+
+int oofs_sync(struct oofs *v)
+{
+    int err;
+
+    if (v->mounted != 2)
+        return v->mounted ? OOFS_OK : OOFS_EBUSY;
+    err = oofs_bm_flush(v);
+    if (!err)
+        err = oofs_barrier(v);
+    if (!err && v->hdr_dirty) {
+        err = oofs_hdr_write(v, &v->hdr, 0);
+        if (!err)
+            err = oofs_barrier(v);
+        if (!err)
+            v->hdr_dirty = 0;
+    }
+    return err;
+}
+
+int oofs_unmount(struct oofs *v)
+{
+    int err;
+
+    if (!v->mounted)
+        return OOFS_EBUSY;
+    if (v->mounted == 1) {
+        v->mounted = 0;
+        return OOFS_OK;
+    }
+    err = oofs_sync(v);
+    if (err)
+        return err;
+    v->hdr.volume_flags |= OOFS_VF_CLEAN;
+    err = oofs_hdr_write(v, &v->hdr, 1);
+    if (!err)
+        err = oofs_barrier(v);
+    if (!err)
+        err = oofs_hdr_write(v, &v->hdr, 0);
+    if (!err)
+        err = oofs_barrier(v);
+    if (err)
+        return err;
+    v->mounted = 0;
+    v->bm_lba = 0;
+    return OOFS_OK;
+}

@@ -29,6 +29,12 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
 | [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types |
+| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, `oofs_check` |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350 |
+| [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
+| [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
+| [`tests/`](tests/) | the unit tests (`unit.c`), the tool tests (`test_tools.py`) and the golden images (`golden/`, one for each format version) |
+| [`tools/check.sh`](tools/check.sh) | the repository's one gate |
 
 ```sh
 python3 -I tools/gen_order.py      # regenerate the tables
@@ -38,6 +44,42 @@ python3 -I tools/check_registry.py # check the registry
 
 Both need only Python 3's standard library.
 
+## Building and checking
+
+A plain `Makefile` (a C library, two tools and a test binary need nothing CMake adds) and a C99 compiler
+(`cc`, gcc here):
+
+```sh
+tools/check.sh      # the gate: both builds, every test, the tables and registry, the object sizes (seconds)
+make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
+make test           # the unit and tool tests on both builds
+make size           # the library's object sizes
+```
+
+Every file compiles with `-std=c99 -Wall -Wextra -Werror -pedantic`, and the library's with
+`-Wstack-usage=256` as well (the rule of a small stack). `make` builds the library twice: `build/rel` at `-Os`,
+whose object sizes `check.sh` prints, and `build/san` with the address and undefined behaviour sanitizers, which
+runs every test again.
+
+```sh
+build/rel/mkfs.oofs -s 64M -L Work work.oofs   # a 64 MiB volume in a new image file
+build/rel/fsck.oofs work.oofs                  # check it, writing nothing (-n is the same)
+build/rel/fsck.oofs -y work.oofs               # and repair what it may
+```
+
+`mkfs.oofs` takes the size from the image (or `-s`, which creates or resizes an image file), chooses 1 KiB blocks
+under 64 MiB and 4 KiB from there (`-b` to choose), 4 KiB nodes (`-n`), a log of 32 nodes (16, or none, when that
+would take over an eighth of a small volume; `-l`), and a name (`-L`, UTF-8 in, Latin-1 on the volume). `-T` fixes
+the creation time, for reproducible images. A volume fills its image or device: until the partition map is settled
+`-s` isn't taken for a block device.
+
+`fsck.oofs` (stage F1) checks both headers and their CRCs, the trees' header nodes, the bitmap against the reserved
+areas and the trees' extents, the free count, and CLEAN and DAMAGED. Exit codes as fsck's: 0 clean, 1 repaired,
+4 errors left, 8 an operational error (no image, an I/O error, another format version), 16 usage. Without `-y` it
+never writes. With `-y` it repairs only the alternate header (from a good primary) and the free count; a damaged
+primary (the alternate is read instead), a wrong bitmap bit, and a volume left without CLEAN are reported and left,
+for later stages.
+
 ## The plan
 
 The design's stages, each ending with its tests and a clean `fsck.oofs`. Until the format is frozen as version 1,
@@ -46,7 +88,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | Stage | What |
 |---|---|
 | **F0** | the format, version 0: the byte-level spec and the fold and order table (this) |
-| F1 | the library's base: the block devices (a file, RAM), the volume header and its copy, the bitmap, `mkfs.oofs`, and `fsck.oofs` for those |
+| **F1** | the library's base: the block devices (a file, RAM), the volume header and its copy, the bitmap, `mkfs.oofs`, and `fsck.oofs` for those (built) |
 | F2 | the catalog: the B-tree (insert, delete, split, merge), threads, lookup by path and by ID; the model test and the fuzzer start |
 | F3 | files: extents in the record and the overflow tree; read, write, truncate, delete |
 | F4 | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux |

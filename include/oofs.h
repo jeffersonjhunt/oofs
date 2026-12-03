@@ -1,0 +1,248 @@
+/* oofs.h: liboofs, the OOFS driver's library. Stage F1: the base.
+ *
+ * The rules (README.md, "Rules for the C"): C99 with no floating point, variable-length arrays or recursion; no
+ * malloc (the caller gives a context holding the buffers); on-disk bytes only through the accessors; a small
+ * stack; the block device and the clock as callbacks; errors as return codes. The format is spec/format.md,
+ * version 0.
+ *
+ * F1 has: the error codes, the accessors, CRC-32, FAT dates, the name rules, the block device and clock callbacks,
+ * the volume header and its alternate, the bitmap, making a volume (oofs_mkfs), mount and unmount as far as the
+ * header and the bitmap go, and the checks fsck.oofs makes of those (oofs_check).
+ */
+#ifndef OOFS_H
+#define OOFS_H
+
+#include <stdint.h>
+
+#define OOFS_VERSION        0       /* the format version this library reads and writes, and no other */
+#define OOFS_SECTOR         512     /* the block device's sector, in bytes */
+#define OOFS_SECTOR_SHIFT   9
+#define OOFS_HDR_SECTOR     2       /* the primary header: bytes 1024-1535 of the volume */
+#define OOFS_HDR_SIZE       512
+#define OOFS_MAX_DEPTH      16      /* a B-tree's greatest depth */
+#define OOFS_FIRST_ID       16      /* the first ID a file or folder gets */
+#define OOFS_VOLNAME_MAX    63
+#define OOFS_NAME_MAX       255
+#define OOFS_BLOCK_SHIFT_MIN 9
+#define OOFS_BLOCK_SHIFT_MAX 16
+#define OOFS_NODE_SHIFT_MIN 11
+#define OOFS_NODE_SHIFT_MAX 13
+#define OOFS_NODE_MAX       8192
+#define OOFS_HDR_EXTENTS    8       /* extents a tree keeps in the volume header */
+
+/* volume_flags */
+#define OOFS_VF_CLEAN       0x0001u
+#define OOFS_VF_LOCKED      0x0002u
+#define OOFS_VF_DAMAGED     0x0004u
+#define OOFS_VF_KNOWN       0x0007u
+
+/* Reserved IDs */
+#define OOFS_ID_NONE        0u
+#define OOFS_ID_ROOT        1u
+#define OOFS_ID_CATALOG     2u
+#define OOFS_ID_EXTENTS     3u
+#define OOFS_ID_BITMAP      4u
+#define OOFS_ID_LOG         5u
+
+/* B-tree node kinds and tree numbers */
+#define OOFS_NK_HEADER      1
+#define OOFS_NK_INDEX       2
+#define OOFS_NK_LEAF        3
+#define OOFS_NK_MAP         4
+#define OOFS_TREE_CATALOG   1
+#define OOFS_TREE_EXTENTS   2
+#define OOFS_CAT_MAX_KEY    260
+#define OOFS_EXT_MAX_KEY    10
+
+/* ---- Errors: one set for every driver. 0 is success; each error is negative. ---- */
+enum oofs_err {
+    OOFS_OK        = 0,
+    OOFS_EIO       = -1,   /* the block device failed */
+    OOFS_ENOTOOFS  = -2,   /* no OOFS magic where the header should be */
+    OOFS_EVERSION  = -3,   /* an OOFS volume of another format version */
+    OOFS_ECORRUPT  = -4,   /* the volume breaks a rule of the format */
+    OOFS_EINVAL    = -5,   /* a bad argument */
+    OOFS_ENOSPC    = -6,   /* no room: no free run, or the volume is too small */
+    OOFS_EROFS     = -7,   /* read-only: mounted so, or LOCKED */
+    OOFS_EBUSY     = -8,   /* the context is in the wrong state (mounted, not mounted) */
+    OOFS_ENAME     = -9,   /* a name the rules refuse (an excluded code, too long, empty) */
+    OOFS_EDAMAGED  = -10,  /* the volume is marked DAMAGED: fsck.oofs first */
+    OOFS_ERANGE    = -11   /* a value out of the format's range (a date, a size) */
+};
+const char *oofs_strerror(int err);
+
+/* ---- Accessors: little-endian, any offset ---- */
+uint16_t oofs_get16le(const uint8_t *p);
+uint32_t oofs_get32le(const uint8_t *p);
+void     oofs_put16le(uint8_t *p, uint16_t v);
+void     oofs_put32le(uint8_t *p, uint32_t v);
+
+/* ---- CRC-32: zlib's (reflected 0xEDB88320, start and final XOR 0xFFFFFFFF). Chain by passing the last result. ---- */
+uint32_t oofs_crc32(uint32_t crc, const uint8_t *p, uint32_t n);
+
+/* ---- Dates: FAT's packed form, local time ---- */
+struct oofs_tm {
+    uint16_t year;     /* 1980-2107 */
+    uint8_t  month;    /* 1-12 */
+    uint8_t  day;      /* 1 to the month's last */
+    uint8_t  hour;     /* 0-23 */
+    uint8_t  minute;   /* 0-59 */
+    uint8_t  second;   /* 0-59; an odd one is rounded down */
+};
+int  oofs_date_pack(const struct oofs_tm *tm, uint32_t *date);    /* OOFS_ERANGE if a field is out of range */
+int  oofs_date_unpack(uint32_t date, struct oofs_tm *tm);         /* OOFS_ERANGE unless a valid date (0 is none) */
+int  oofs_date_valid(uint32_t date);                              /* 1 if a valid date, 0 if not (0 is not) */
+
+/* ---- Names (spec/order.md): Latin-1, a byte a character ---- */
+/* 0 or OOFS_ENAME: 1 to max characters, at most max bytes as UTF-8, no excluded code, not "." or "..". */
+int oofs_name_check(const uint8_t *name, uint16_t len, uint16_t max);
+
+/* ---- The callbacks ---- */
+/* A block device: 512-byte sectors, a 32-bit LBA counted from the volume's first byte. Each returns 0 or an
+ * oofs_err (OOFS_EIO). barrier returns when every write before it is durable. */
+struct oofs_dev {
+    void    *user;
+    int    (*read)(void *user, uint32_t lba, uint32_t count, void *buf);
+    int    (*write)(void *user, uint32_t lba, uint32_t count, const void *buf);
+    int    (*barrier)(void *user);
+    uint32_t sectors;       /* the device's size in sectors (2^32 - 1 at most: a 2 TiB device) */
+};
+
+/* The clock: the local time now. Returns 0, or an oofs_err if there is no clock (the dates are then 0). */
+typedef int (*oofs_clock_fn)(void *user, struct oofs_tm *tm);
+
+/* ---- The volume header, decoded ---- */
+struct oofs_extent { uint32_t start, count; };
+
+struct oofs_hdr {
+    uint16_t version;
+    uint8_t  block_shift, node_shift, name_encoding, copy;
+    uint16_t volume_flags;
+    uint32_t total_blocks, free_blocks, next_id, change, file_count, folder_count;
+    uint32_t created, modified, checked;
+    uint8_t  writer[4];
+    uint32_t reserved34;
+    uint32_t bitmap_start, bitmap_blocks, log_start, log_blocks;
+    uint32_t extents_length;
+    struct oofs_extent extents_extents[OOFS_HDR_EXTENTS];
+    uint32_t catalog_length;
+    struct oofs_extent catalog_extents[OOFS_HDR_EXTENTS];
+    uint8_t  name_length;
+    uint8_t  name[OOFS_VOLNAME_MAX];
+    uint8_t  reserved_ok;   /* decode's finding: 1 if the reserved bytes 0x110-0x1FB were 0 (not on disk) */
+};
+
+/* Decode 512 bytes into h. OOFS_ENOTOOFS without the magic, OOFS_EVERSION for another version, OOFS_ECORRUPT for
+ * a bad CRC; else 0 (the fields still unchecked: oofs_hdr_check). */
+int  oofs_hdr_decode(const uint8_t *buf, struct oofs_hdr *h);
+/* Encode h into 512 bytes, with its copy field and the CRC. */
+void oofs_hdr_encode(const struct oofs_hdr *h, uint8_t *buf);
+/* The mount checks of format.md, but magic, version and CRC (decode's): 0 or OOFS_ECORRUPT. device_sectors, if not
+ * 0, also bounds the volume. why, if not 0, gets a short reason. */
+int  oofs_hdr_check(const struct oofs_hdr *h, uint32_t device_sectors, const char **why);
+
+/* The blocks that hold bytes 0-1535: 3 at B = 512, 2 at 1 KiB, 1 from 2 KiB. */
+uint32_t oofs_head_blocks(uint8_t block_shift);
+/* The sector of the alternate header of a volume of total_blocks blocks. */
+uint32_t oofs_alt_sector(uint32_t total_blocks, uint8_t block_shift);
+
+/* ---- The context: the caller's, with every buffer the library uses ---- */
+struct oofs {
+    /* set by the caller before use */
+    const struct oofs_dev *dev;
+    oofs_clock_fn clock;
+    void         *clock_user;
+    uint8_t       writer[4];        /* this driver's code for the header's writer field, e.g. "OOFL" */
+    uint8_t      *node;             /* a buffer of node_size bytes (OOFS_NODE_MAX covers every volume) */
+    uint16_t      node_size;
+
+    /* the library's */
+    struct oofs_hdr hdr;            /* the volume's header, as mounted */
+    uint8_t  sec[OOFS_SECTOR];      /* the header's and general sector buffer */
+    uint8_t  bm[OOFS_SECTOR];       /* the bitmap's one cached sector */
+    uint32_t bm_lba;                /* its LBA; 0 none */
+    uint8_t  bm_dirty;
+    uint8_t  mounted;               /* 0 no, 1 read-only, 2 read-write */
+    uint8_t  hdr_dirty;
+    uint8_t  was_unclean;           /* the volume wasn't CLEAN when mounted */
+    uint32_t bm_hint;               /* where the next allocation's search starts */
+};
+
+/* Fill ctx's caller fields and zero the rest. */
+void oofs_init(struct oofs *v, const struct oofs_dev *dev, oofs_clock_fn clock, void *clock_user,
+               uint8_t *node, uint16_t node_size);
+
+/* Block I/O, in the volume's blocks */
+int oofs_read_sectors(struct oofs *v, uint32_t lba, uint32_t count, void *buf);
+int oofs_write_sectors(struct oofs *v, uint32_t lba, uint32_t count, const void *buf);
+int oofs_barrier(struct oofs *v);
+/* Write zeros over count sectors from lba, through the node buffer. */
+int oofs_zero_sectors(struct oofs *v, uint32_t lba, uint32_t count);
+/* The date now, or 0 when there is no clock. */
+uint32_t oofs_now(struct oofs *v);
+
+/* Header I/O: read the copy at lba into h (decode only), and write h as copy (0 primary, 1 alternate). */
+int oofs_hdr_read(struct oofs *v, uint32_t lba, struct oofs_hdr *h);
+int oofs_hdr_write(struct oofs *v, const struct oofs_hdr *h, uint8_t copy);
+/* Find the alternate when the primary can't say where it is: the device's end rounded down to each B from 64 KiB to
+ * 512 bytes, the first copy that decodes, checks, is copy 1 and ends there. 0 and h, or OOFS_ECORRUPT. */
+int oofs_hdr_find_alt(struct oofs *v, struct oofs_hdr *h, uint32_t *lba);
+
+/* ---- The bitmap (on the mounted volume, or during oofs_mkfs) ---- */
+int oofs_bm_get(struct oofs *v, uint32_t block, uint8_t *used);
+/* Allocate the first free run at or after hint (wrapping), at least min and at most max blocks long. */
+int oofs_bm_alloc(struct oofs *v, uint32_t hint, uint32_t min, uint32_t max, uint32_t *start, uint32_t *got);
+/* Free a run; every block in it must be in use (else OOFS_ECORRUPT, and nothing changes). */
+int oofs_bm_free(struct oofs *v, uint32_t start, uint32_t count);
+/* Mark a run in use; every block in it must be free (else OOFS_ECORRUPT, and nothing changes). */
+int oofs_bm_mark(struct oofs *v, uint32_t start, uint32_t count);
+/* Count the 0 bits of blocks 0 to total_blocks - 1. */
+int oofs_bm_count_free(struct oofs *v, uint32_t *count);
+/* Write the cached sector if it changed. */
+int oofs_bm_flush(struct oofs *v);
+
+/* ---- Making a volume ---- */
+struct oofs_mkfs_opts {
+    uint32_t total_blocks;      /* the volume's blocks */
+    uint8_t  block_shift;       /* 9-16 */
+    uint8_t  node_shift;        /* 11-13 */
+    uint16_t log_nodes;         /* the intent log, in nodes: 0, or 16 up */
+    uint8_t  name_length;       /* 1-63 */
+    const uint8_t *name;        /* Latin-1, as typed */
+};
+/* The layout oofs_mkfs would make, in h, without writing: OOFS_ENOSPC if it doesn't fit, OOFS_EINVAL or
+ * OOFS_ENAME for bad options. */
+int oofs_mkfs_layout(const struct oofs_mkfs_opts *o, uint32_t created, struct oofs_hdr *h);
+/* The log nodes mkfs.oofs chooses for a volume: 32, or 16, or 0 when the log would take over an eighth of it. */
+uint16_t oofs_mkfs_default_log(uint32_t total_blocks, uint8_t block_shift, uint8_t node_shift);
+/* Make the volume on v->dev. v must not be mounted; its node buffer must hold a node. */
+int oofs_mkfs(struct oofs *v, const struct oofs_mkfs_opts *o);
+
+/* ---- Mount and unmount ---- */
+#define OOFS_MOUNT_RDONLY 0x01
+/* Read the primary header and check it. Read-write: refused if LOCKED (OOFS_EROFS) or DAMAGED (OOFS_EDAMAGED);
+ * clears CLEAN and writes the header. A volume that wasn't CLEAN gets its free count recounted. */
+int oofs_mount(struct oofs *v, uint8_t flags);
+/* Flush, set CLEAN, write the primary and the alternate. */
+int oofs_unmount(struct oofs *v);
+/* Flush the bitmap and the header, with a barrier, leaving CLEAN as it is. */
+int oofs_sync(struct oofs *v);
+
+/* ---- Checking (fsck.oofs) ---- */
+#define OOFS_CHK_REPAIR 0x01          /* repair what F1 may: the alternate header, the free count */
+
+enum oofs_chk_level { OOFS_CHK_INFO = 0, OOFS_CHK_ERROR = 1, OOFS_CHK_FIXED = 2 };
+/* Each finding: a level and a line of text, a printf format holding up to two %lu, for a and b. */
+typedef void (*oofs_report_fn)(void *user, int level, const char *fmt, uint32_t a, uint32_t b);
+
+struct oofs_check_result {
+    uint32_t errors;            /* found and left */
+    uint32_t fixed;             /* found and repaired */
+    uint8_t  used_alternate;    /* the primary failed; the alternate was read */
+};
+/* Check the volume on v->dev (not mounted). Returns 0 when it ran (the findings in r), or an error that stopped it
+ * (OOFS_EIO; OOFS_EVERSION when the only header is another version's). */
+int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
+               struct oofs_check_result *r);
+
+#endif
