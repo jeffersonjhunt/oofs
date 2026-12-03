@@ -1,5 +1,6 @@
 /* model.c: the model test. Random sequences of create, remove, rename and move, lookup (by name, ID and path),
- * readdir, and a file's write, read and truncate run against liboofs and against a small model in memory of what
+ * readdir, a file's write, read and truncate, and (F5) the attribute stream's items set, removed and read and a
+ * record's type set, run against liboofs and against a small model in memory of what
  * the volume should hold; each call's result is compared with the model's, the entries it touched after each step
  * (a file's length and every byte the call touched), and everything (every entry, every folder's listing, every
  * file's bytes, the counts and counters) every so often and at the end of each run, when fsck must find the
@@ -28,7 +29,15 @@ struct ment {
     uint8_t  name[255];
     uint8_t *data;              /* a file's bytes: len of them, room for cap */
     uint32_t len, cap;
+    uint8_t  type[4];           /* none: four 0 bytes */
+    uint8_t  nit;               /* attribute items, in order of their tags */
+    struct mitem { uint8_t tag[4]; uint32_t len; uint8_t *v; } it[6];
 };
+
+/* The tags the model's items take: few, so that they're often replaced and removed. */
+static const char *const TAGS[6] = { "A b~", "CMNT", "ICON", "PREV", "app1", "zz z" };
+#define ATTR_BUDGET (16UL << 20)    /* the items' bytes the model keeps at most */
+static unsigned long attr_total, st_aset, st_arem, st_aget, st_type;
 
 #define DATA_MAX    (24UL << 20)    /* the files' bytes the model keeps at most: the volume never fills */
 
@@ -199,6 +208,48 @@ static void same(int i, const struct oofs_entry *e, const char *what)
         fail("a folder's entries or change counter", (long)e->entries, (long)m[i].entries);
     if (m[i].kind == OOFS_KIND_FILE && e->data_length != m[i].len)
         fail("a file's length", (long)e->data_length, (long)m[i].len);
+    if (memcmp(e->type, m[i].type, 4))
+        fail("a record's type", (long)m[i].id, 0);
+}
+
+/* Entry i's items, listed and read back, against the model's. */
+static void check_attrs(int i)
+{
+    uint8_t t[4], prev[4];
+    uint32_t len, got;
+    int k = 0, err;
+
+    err = oofs_attr_next(&v, m[i].id, 0, t, &len);
+    while (!err) {
+        if (k >= m[i].nit || memcmp(t, m[i].it[k].tag, 4) || len != m[i].it[k].len) {
+            fail("an item listed that the model hasn't", (long)m[i].id, k);
+            return;
+        }
+        err = oofs_attr_get(&v, m[i].id, t, io, sizeof io, &got);
+        if (err || got != len || memcmp(io, m[i].it[k].v, len)) {
+            uint32_t at;
+            for (at = 0; at < len && io[at] == m[i].it[k].v[at]; at++)
+                ;
+            fail("an item's value (ID, the first byte wrong)", (long)m[i].id, err ? err : (long)at);
+            return;
+        }
+        k++;
+        memcpy(prev, t, 4);
+        err = oofs_attr_next(&v, m[i].id, prev, t, &len);
+    }
+    if (err != OOFS_ENOENT || k != m[i].nit)
+        fail("the items listed", (long)m[i].id, err ? err : k);
+}
+
+static void items_free(int i)
+{
+    int k;
+
+    for (k = 0; k < m[i].nit; k++) {
+        attr_total -= m[i].it[k].len;
+        free(m[i].it[k].v);
+    }
+    m[i].nit = 0;
 }
 
 /* A file's bytes, read back in pieces of random sizes, against the model's. */
@@ -281,6 +332,7 @@ static void check_all(void)
     for (i = 0; i < nm; i++)
         if (m[i].live) {
             check_one(i);
+            check_attrs(i);
             if (m[i].kind == OOFS_KIND_FOLDER)
                 check_listing(i);
             else
@@ -291,13 +343,24 @@ static void check_all(void)
         fail("the volume's counts", (long)v.hdr.next_id, (long)m_next_id);
 }
 
+/* fsck's findings, shown when it finds the volume wrong */
+static void report(void *user, int level, const char *fmt, uint32_t a, uint32_t b)
+{
+    (void)user;
+    if (level == OOFS_CHK_INFO || fails > 20)
+        return;
+    fprintf(stderr, "model: fsck: ");
+    fprintf(stderr, fmt, (unsigned long)a, (unsigned long)b);
+    fputc('\n', stderr);
+}
+
 static void fsck_clean(void)
 {
     struct oofs_check_result res;
     int err = oofs_unmount(&v);
 
     if (!err)
-        err = oofs_check(&v, 0, 0, 0, &res);
+        err = oofs_check(&v, 0, report, 0, &res);
     if (err || res.errors)
         fail("fsck finds errors", err, err ? 0 : (long)res.errors);
     if (oofs_mount(&v, 0))
@@ -406,6 +469,7 @@ static void op_remove(void)
     if (err)
         return;
     m[i].live = 0;
+    items_free(i);
     data_total -= m[i].len;
     free(m[i].data);
     m[i].data = 0;
@@ -618,7 +682,8 @@ static void op_write(void)
         data_total += off + n - m[i].len;
         m[i].len = off + n;
     }
-    memcpy(m[i].data + off, io, n);
+    if (n)
+        memcpy(m[i].data + off, io, n);
     st_bytes += n;
     if (n) {
         m[find_id(m[i].parent)].change++;
@@ -630,7 +695,7 @@ static void op_write(void)
     k = off > 600 ? off - 600 : 0;
     err = oofs_read(&v, &f, k, io2, n + 1200, &done);
     want = k < m[i].len ? (m[i].len - k < n + 1200 ? m[i].len - k : n + 1200) : 0;
-    if (err || done != want || memcmp(io2, m[i].data + k, done))
+    if (err || done != want || (done && memcmp(io2, m[i].data + k, done)))
         fail("read after write", err ? err : (long)done, (long)off);
     check_one(i);
 }
@@ -694,6 +759,111 @@ static void op_truncate(void)
     check_one(i);
 }
 
+/* ---- the attribute stream's items, and the type ---- */
+
+/* The parent's counter and the volume's: a listing's field of entry i changed. */
+static void listed(int i)
+{
+    int f = i ? find_id(m[i].parent) : -1;
+
+    if (f >= 0)
+        m[f].change++;
+    m_change++;
+}
+
+static void op_attr(void)
+{
+    const uint8_t *tag = (const uint8_t *)TAGS[rnd(6)];
+    uint32_t len, got, k;
+    int i = rnd(10) ? rand_live() : 0, r = (int)rnd(10), at, err, want;
+
+    if (i < 0)
+        i = 0;
+    for (at = 0; at < m[i].nit && memcmp(m[i].it[at].tag, tag, 4) < 0; at++)
+        ;
+    int have = at < m[i].nit && !memcmp(m[i].it[at].tag, tag, 4);
+    if (r < 6) {
+        len = rnd(40) == 0 ? OOFS_ATTR_MAX + rnd(2) : rnd(5) == 0 ? rnd(70000) : rnd(3000);
+        if (len <= OOFS_ATTR_MAX && attr_total + len > ATTR_BUDGET)
+            return;
+        for (k = 0; k < len; k++)
+            io[k] = (uint8_t)(rng >> (k & 31)) ^ (uint8_t)(k * 3);
+        want = len > OOFS_ATTR_MAX ? OOFS_EFBIG : 0;
+        err = oofs_attr_set(&v, m[i].id, tag, io, len);
+        st_aset++;
+        if (err != want) {
+            fail("an item's set", err, want);
+            return;
+        }
+        if (err)
+            return;
+        if (have) {
+            attr_total -= m[i].it[at].len;
+            free(m[i].it[at].v);
+        } else {
+            memmove(&m[i].it[at + 1], &m[i].it[at], (size_t)(m[i].nit - at) * sizeof m[i].it[0]);
+            m[i].nit++;
+            memcpy(m[i].it[at].tag, tag, 4);
+        }
+        m[i].it[at].len = len;
+        m[i].it[at].v = malloc(len ? len : 1);
+        if (!m[i].it[at].v)
+            abort();
+        memcpy(m[i].it[at].v, io, len);
+        attr_total += len;
+        listed(i);
+    } else if (r < 9) {
+        err = oofs_attr_remove(&v, m[i].id, tag);
+        st_arem++;
+        if (err != (have ? 0 : OOFS_ENOENT)) {
+            fail("an item's removal", err, have);
+            return;
+        }
+        if (err)
+            return;
+        attr_total -= m[i].it[at].len;
+        free(m[i].it[at].v);
+        memmove(&m[i].it[at], &m[i].it[at + 1], (size_t)(m[i].nit - at - 1) * sizeof m[i].it[0]);
+        m[i].nit--;
+        listed(i);
+    } else {
+        err = oofs_attr_get(&v, m[i].id, tag, io, sizeof io, &got);
+        st_aget++;
+        if (err != (have ? 0 : OOFS_ENOENT) || (have && (got != m[i].it[at].len
+                                                         || memcmp(io, m[i].it[at].v, got))))
+            fail("an item's get", err, have);
+        return;
+    }
+    check_attrs(i);
+    check_one(i);
+}
+
+static void op_type(void)
+{
+    static const char *const types[4] = { "TEXT", "BINA", "mydb", "\0\0\0\0" };
+    struct oofs_entry e;
+    const uint8_t *t = (const uint8_t *)types[rnd(4)];
+    int i = rand_live(), err;
+
+    if (i < 0)
+        return;
+    err = oofs_get(&v, m[i].id, &e);
+    if (!err) {
+        memcpy(e.type, t, 4);
+        err = oofs_set(&v, m[i].id, OOFS_SET_TYPE, &e);
+    }
+    st_type++;
+    if (err) {
+        fail("set a type", err, (long)m[i].id);
+        return;
+    }
+    if (memcmp(m[i].type, t, 4)) {
+        memcpy(m[i].type, t, 4);
+        listed(i);
+    }
+    check_one(i);
+}
+
 /* ---- a run ---- */
 
 static void run(unsigned long seed, int ns, unsigned long ops)
@@ -720,10 +890,13 @@ static void run(unsigned long seed, int ns, unsigned long ops)
         fail("mkfs and mount", 0, 0);
         return;
     }
-    for (r = 0; r < (uint32_t)MAXE + 1; r++)
+    for (r = 0; r < (uint32_t)MAXE + 1; r++) {
         free(m[r].data);
+        items_free((int)r);
+    }
     memset(m, 0, sizeof m);
     data_total = 0;
+    attr_total = 0;
     m[0].id = OOFS_ID_ROOT;
     m[0].kind = OOFS_KIND_FOLDER;
     m[0].live = 1;
@@ -734,22 +907,26 @@ static void run(unsigned long seed, int ns, unsigned long ops)
     m_files = m_folders = 0;
     for (step = 0; step < ops; step++) {
         r = rnd(100);
-        if (r < 28)
+        if (r < 26)
             op_create();
-        else if (r < 40)
+        else if (r < 37)
             op_remove();
-        else if (r < 50)
+        else if (r < 46)
             op_rename();
-        else if (r < 58)
+        else if (r < 53)
             op_lookup();
-        else if (r < 60)
+        else if (r < 55)
             check_listing(rand_folder());
-        else if (r < 82)
+        else if (r < 75)
             op_write();
-        else if (r < 92)
+        else if (r < 83)
             op_read();
-        else
+        else if (r < 89)
             op_truncate();
+        else if (r < 98)
+            op_attr();
+        else
+            op_type();
         if (v.cat.depth > st_depth)
             st_depth = v.cat.depth;
         if (v.ext.records > st_over)
@@ -800,5 +977,6 @@ int main(int argc, char **argv)
            st_ok[0], st_err[0], st_ok[1], st_err[1], st_ok[2], st_err[2], st_depth, st_live);
     printf("model: %lu writes (%lu MiB), %lu reads, %lu truncates; most overflow records at once %lu\n", st_write,
            st_bytes >> 20, st_read, st_trunc, st_over);
+    printf("model: items set %lu, removed %lu, read %lu; types set %lu\n", st_aset, st_arem, st_aget, st_type);
     return fails != 0;
 }

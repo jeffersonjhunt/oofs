@@ -166,7 +166,8 @@ int oofs_attr_next(struct oofs *v, uint32_t id, const uint8_t *after, uint8_t *t
 }
 
 /* Move n bytes of the stream from from to to, a node buffer at a time, from the end when they go up. The bytes
- * past limit in a sector written in part become 0. */
+ * past limit in a sector written in part become 0: limit is the longer of the stream's old and new lengths, so
+ * that a move down never zeroes bytes it has still to move. */
 static OOFS_NOINLINE int move(struct oofs *v, const struct oofs_stream *s, uint32_t from, uint32_t to, uint32_t n,
                               uint32_t limit)
 {
@@ -265,7 +266,7 @@ int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *b
         err = oofs_file_zero_tail(v, &s, nlen, old);
     }
     if (!err && tail && nsz != osz)
-        err = move(v, &s, at + osz, at + nsz, tail, nlen);
+        err = move(v, &s, at + osz, at + nsz, tail, nlen > a.length ? nlen : a.length);
     if (!err && !a.length)
         err = put_header(v, &s, 1, nlen);
     else if (!err && !a.found)
@@ -303,7 +304,7 @@ int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag)
     } else {
         nlen = a.length - osz;
         tail = a.length - (a.fpos + osz);
-        err = tail ? move(v, &s, a.fpos + osz, a.fpos, tail, nlen) : OOFS_OK;
+        err = tail ? move(v, &s, a.fpos + osz, a.fpos, tail, a.length) : OOFS_OK;
         if (!err)
             err = put_header(v, &s, a.count - 1, nlen);
         if (err)

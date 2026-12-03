@@ -163,8 +163,8 @@ static OOFS_NOINLINE int orphan(struct oofs_chk *c, const uint8_t *r)
         return fork || !h[OOFS_HDR_EXTENTS - 1].count || pos < rb
             || pos >= v->hdr.catalog_length >> v->hdr.block_shift;
     }
-    if (id < OOFS_FIRST_ID)
-        return 1;
+    if (id < OOFS_FIRST_ID && id != OOFS_ID_ROOT)
+        return 1;                       /* the root's attribute stream may overflow too */
     err = oofs_cat_find(v, id, &cr, &d);
     if (err)
         return err == OOFS_ENOENT;

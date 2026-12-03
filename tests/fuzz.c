@@ -4,15 +4,18 @@
  * Seed volumes are made in memory with the library: 2, 4 and 8 KiB nodes, block sizes from 512 bytes to 4 KiB,
  * catalogs of nested folders and files with names short and long (a deep tree at 2 KiB), an empty volume, and
  * files with data, some fragmented into the extents tree (two seeds hold overflow records, one of them with a
- * catalog grown past the header's 8 extents). Each iteration takes a seed, damages it (bits, bytes, 16- and 32-bit
- * fields set to telling values, block numbers near the volume's, runs copied or zeroed), mostly in the catalog's
- * nodes (where the records' extents are), the rest in the extents tree (the overflow records), the headers (their
- * CRC usually made good again, so the damage reaches what is behind them) and the bitmap, then:
+ * catalog grown past the header's 8 extents), and (F5) attribute streams of a few items, the root's among them,
+ * one with CUSTOM_ICON and some grown into the extents tree. Each iteration takes a seed, damages it (bits, bytes,
+ * 16- and 32-bit fields set to telling values, block numbers near the volume's, runs copied or zeroed), mostly in
+ * the catalog's nodes (where the records' extents are), the rest in the extents tree (the overflow records), the
+ * headers (their CRC usually made good again, so the damage reaches what is behind them), the bitmap and the
+ * attribute streams' first blocks, then:
  *
  *   - fsck without repairs (oofs_check);
  *   - mount read-only, and walk everything: readdir of every folder reached, each entry by ID, by name and by path,
- *     and each file's bytes read;
- *   - mount read-write, a few creates, renames and removes, writes, reads and truncates, unmount, fsck;
+ *     each file's bytes read, and each entry's items listed and read;
+ *   - mount read-write, a few creates, renames and removes, writes, reads and truncates, items set and removed,
+ *     unmount, fsck;
  *   - fsck with repairs, and fsck again.
  *
  * A bad volume must be refused or reported, never crash (run it in the sanitizer build) or hang (a 10-second alarm
@@ -41,8 +44,8 @@ struct region { uint32_t off, len; };       /* bytes of the image */
 struct seed {
     uint32_t sectors;
     uint8_t *img;
-    struct region cat[MAXREG], ext[MAXREG], other[4];
-    int ncat, next, nother;
+    struct region cat[MAXREG], ext[MAXREG], other[4], attr[MAXREG];
+    int ncat, next, nother, nattr;
     uint16_t N;
     uint8_t  bs9;               /* block_shift - 9 */
     uint32_t cat_nodes;
@@ -135,6 +138,57 @@ static void add_files(int nfiles, int frag)
                 abort();
 }
 
+static const char *const TAGS[5] = { "CMNT", "ICON", "PREV", "app1", "zz z" };
+
+/* Attribute streams: items on the root and on every fifth entry (ICON with CUSTOM_ICON on one), and, with frag,
+ * one stream grown in turns with a file's data, so that it reaches the extents tree. */
+static void add_attrs(int frag)
+{
+    struct oofs_entry e, pad;
+    uint32_t id, done, k;
+    struct oofs_file f;
+
+    for (id = OOFS_ID_ROOT; id < v.hdr.next_id; id = id == OOFS_ID_ROOT ? OOFS_FIRST_ID : id + 5) {
+        if (oofs_get(&v, id, &e))
+            continue;
+        for (k = 0; k < 1 + id % 3; k++)
+            if (oofs_attr_set(&v, id, (const uint8_t *)TAGS[(id + k) % 5], data, 3 + 97 * k + id % 50))
+                abort();
+        if (id % 7 == 2 && !oofs_attr_get(&v, id, (const uint8_t *)"ICON", 0, 0, &done)) {
+            e.flags = OOFS_FL_CUSTOM_ICON;
+            if (oofs_set(&v, id, OOFS_SET_FLAGS, &e))
+                abort();
+        }
+    }
+    if (!frag)
+        return;
+    if (oofs_create(&v, OOFS_ID_ROOT, (const uint8_t *)"attrs", 5, OOFS_KIND_FILE, &e)
+        || oofs_create(&v, OOFS_ID_ROOT, (const uint8_t *)"apad", 4, OOFS_KIND_FILE, &pad))
+        abort();
+    for (k = 0; k < 12; k++) {
+        char tag[16];
+        snprintf(tag, sizeof tag, "T%03u", (unsigned)k);
+        if (oofs_attr_set(&v, e.id, (const uint8_t *)tag, data, 1000)
+            || oofs_open(&v, pad.id, &f) || oofs_write(&v, &f, f.length, data, 1000, &done))
+            abort();
+    }
+}
+
+/* The attribute streams' first extents, as regions to damage. */
+static void attr_regions(struct seed *s, uint8_t bs)
+{
+    struct oofs_entry e;
+    uint32_t id;
+
+    s->nattr = 0;
+    for (id = OOFS_ID_ROOT; id < v.hdr.next_id && s->nattr < MAXREG; id = id == OOFS_ID_ROOT ? OOFS_FIRST_ID : id + 1)
+        if (!oofs_get(&v, id, &e) && e.attr_length) {
+            s->attr[s->nattr].off = e.attr_extent.start << bs;
+            s->attr[s->nattr].len = e.attr_extent.count << bs;
+            s->nattr++;
+        }
+}
+
 static void make_seed(struct seed *s, uint32_t sectors, uint8_t bs, uint8_t ns, int entries, int longnames,
                       int files)
 {
@@ -166,6 +220,8 @@ static void make_seed(struct seed *s, uint32_t sectors, uint8_t bs, uint8_t ns, 
     }
     if (files)
         add_files(files > 0 ? files : -files, files < 0);
+    add_attrs(files < 0);
+    attr_regions(s, bs);
     if (oofs_unmount(&v))
         abort();
     s->sectors = sectors;
@@ -252,17 +308,19 @@ static void mutate(const struct seed *s, uint8_t *img)
     int header = 0;
 
     u16s[8] = (uint16_t)(s->N - 6);
-    if (region < 62)
+    if (region < 56)
         where = pick(s->cat, s->ncat);
-    else if (region < 72)
+    else if (region < 65)
         where = pick(s->ext, s->next);
-    else if (region < 82) {
+    else if (region < 74) {
         where = pick(&s->other[0], 1);
         header = 1;
-    } else if (region < 86)
+    } else if (region < 78)
         where = pick(&s->other[1], 1);
-    else if (region < 95)
+    else if (region < 86)
         where = pick(&s->other[2], 1);
+    else if (region < 96 && s->nattr)
+        where = pick(s->attr, s->nattr);                    /* an attribute stream's items */
     else
         where = rnd(size);
     switch (rnd(8)) {
@@ -332,6 +390,22 @@ static void read_file(uint32_t id)
         oofs_read(&v, &f, rnd(2) ? 0 : rnd(f.length + 1), b, 1 + rnd(sizeof b - 1), &got);
 }
 
+/* id's items, listed and each read. */
+static void read_items(uint32_t id)
+{
+    static uint8_t b[OOFS_ATTR_MAX];
+    uint8_t t[4], prev[4];
+    uint32_t len, got;
+    int n = 0;
+
+    if (oofs_attr_next(&v, id, 0, t, &len))
+        return;
+    do {
+        oofs_attr_get(&v, id, t, b, rnd(4) ? sizeof b : rnd(64), &got);
+        memcpy(prev, t, 4);
+    } while (++n < 100 && !oofs_attr_next(&v, id, prev, t, &len));
+}
+
 static void walk_all(void)
 {
     static uint32_t stack[256];
@@ -352,12 +426,14 @@ static void walk_all(void)
             oofs_resolve(&v, path, (uint16_t)(e.name_length + 1), &g);
             if (e.kind == OOFS_KIND_FILE)
                 read_file(e.id);
+            read_items(e.id);
             if (e.kind == OOFS_KIND_FOLDER && sp < 256)
                 stack[sp++] = e.id;
             err = oofs_readdir(&v, f, &e, &e);
         }
     }
     oofs_resolve(&v, (const uint8_t *)"/a/../b/./c", 11, &g);
+    read_items(OOFS_ID_ROOT);
 }
 
 static int changes(int strict)
@@ -371,6 +447,19 @@ static int changes(int strict)
         struct oofs_file f;
         uint32_t done, id = rnd(2) ? 16 + rnd(40) : 16 + rnd(200);
         n = mkname(name, 1000 + rnd(50), (uint16_t)(1 + rnd(rnd(4) ? 20 : 250)));
+        if (rnd(5) == 0) {
+            /* an item set or removed (on the root, now and then) */
+            const uint8_t *tag = (const uint8_t *)TAGS[rnd(5)];
+            if (rnd(8) == 0)
+                id = OOFS_ID_ROOT;
+            err = rnd(3) ? oofs_attr_set(&v, id, tag, data, rnd(rnd(4) ? 3000 : sizeof data))
+                         : oofs_attr_remove(&v, id, tag);
+            if (strict && (err == OOFS_ECORRUPT || err == OOFS_EIO)) {
+                finding("an item's call failed on a volume fsck found clean", err);
+                bad = 1;
+            }
+            continue;
+        }
         if (rnd(2)) {
             /* a file's bytes: written, read, truncated */
             err = oofs_open(&v, id, &f);

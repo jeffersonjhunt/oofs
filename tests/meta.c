@@ -104,6 +104,14 @@ static uint32_t wr(struct oofs *v, uint32_t id, uint32_t off, const uint8_t *p, 
     return err ? (uint32_t)(0x80000000UL | (uint32_t)-err) : done;
 }
 
+static int trunc0(struct oofs *v, uint32_t id)
+{
+    struct oofs_file f;
+    int err = oofs_open(v, id, &f);
+
+    return err ? err : oofs_truncate(v, &f, 0);
+}
+
 static struct oofs_entry ent(struct oofs *v, uint32_t id)
 {
     struct oofs_entry e;
@@ -326,6 +334,38 @@ static void test_limits(void)
     CHECK_EQ(v.ext.records, 0);
     CHECK_EQ(free_of(&v), free0 + 0);
     CHECK_EQ(fsck(&v), 0);
+
+    /* items moved by more than a node buffer at a time, down and up, past the new length's sector (the model
+     * test found a move down zeroing bytes it had still to move) */
+    pattern(buf, 20001, 7);
+    CHECK_EQ(oofs_attr_set(&v, id, T("BBBB"), buf, 20001), 0);
+    CHECK_EQ(oofs_attr_set(&v, id, T("AAAA"), "front", 5), 0);
+    CHECK_EQ(oofs_attr_remove(&v, id, T("AAAA")), 0);
+    CHECK_EQ(get(&v, id, "BBBB", back, sizeof back), 20001);
+    CHECK(!memcmp(back, buf, 20001));
+    CHECK_EQ(oofs_attr_set(&v, id, T("AAAA"), buf + 5, 300), 0);
+    CHECK_EQ(oofs_attr_set(&v, id, T("AAAA"), "x", 1), 0);
+    CHECK_EQ(get(&v, id, "BBBB", back, sizeof back), 20001);
+    CHECK(!memcmp(back, buf, 20001));
+    CHECK_EQ(oofs_attr_remove(&v, id, T("AAAA")), 0);
+    CHECK_EQ(oofs_attr_remove(&v, id, T("BBBB")), 0);
+    /* the root's stream, into the overflow tree too: fsck keeps its overflow records as the root's */
+    for (i = 0; i < 6; i++) {
+        snprintf(tag, sizeof tag, "R%03u", (unsigned)i);
+        pattern(buf, 900, 20 + i);
+        CHECK_EQ(oofs_attr_set(&v, 1, T(tag), buf, 900), 0);
+        CHECK_EQ(wr(&v, id, 0, buf, 600 * (i + 1)), 600 * (i + 1));
+    }
+    CHECK(ent(&v, 1).attr_extent.count < ent(&v, 1).attr_length / 512);
+    CHECK_EQ(check(&v, OOFS_CHK_REPAIR, 0, 1), 0);
+    for (i = 0; i < 6; i++) {
+        snprintf(tag, sizeof tag, "R%03u", (unsigned)i);
+        pattern(buf, 900, 20 + i);
+        CHECK_EQ(get(&v, 1, tag, back, sizeof back), 900);
+        CHECK(!memcmp(back, buf, 900));
+        CHECK_EQ(oofs_attr_remove(&v, 1, T(tag)), 0);
+    }
+    CHECK_EQ(trunc0(&v, id), 0);
 
     /* a full volume: the set that doesn't fit changes nothing */
     other = mk(&v, 1, "filler", OOFS_KIND_FILE);
