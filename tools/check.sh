@@ -17,13 +17,15 @@ step() { printf '\n== %s\n' "$*"; }
 step "build (rel -Os, san -fsanitize=address,undefined)"
 make --no-print-directory -s all
 
-step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), oofs-fuse's mapping (fmap)"
+step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), metadata (meta), oofs-fuse's mapping (fmap)"
 build/rel/unit
 build/san/unit
 build/rel/btree
 build/san/btree
 build/rel/files
 build/san/files
+build/rel/meta
+build/san/meta
 build/rel/fmap
 build/san/fmap
 

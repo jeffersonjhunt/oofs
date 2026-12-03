@@ -28,20 +28,22 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`tools/check_order.py`](tools/check_order.py) | checks the tables against order.md's rules; fails loudly |
 | [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
-| [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types |
-| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, `oofs_check` |
-| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`); `oofs_int.h` is the modules' shared internals, not an interface |
+| [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table |
+| [`include/oofs_registry.h`](include/oofs_registry.h) | the registry's extension table, for types by extension (generated) |
+| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check` |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
-| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
+| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
 | [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx and real workloads; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
 ```sh
 python3 -I tools/gen_order.py      # regenerate the tables
 python3 -I tools/check_order.py    # check them
-python3 -I tools/check_registry.py # check the registry
+python3 -I tools/check_registry.py # check the registry, registry.md's tables and the library's table
+python3 -I tools/check_registry.py --write   # after a change to spec/registry.txt: the library's table again
 ```
 
 Both need only Python 3's standard library.
@@ -83,14 +85,18 @@ found again by a search); the catalog: each record's form, a thread for every re
 every parent a folder, each folder's entries, the volume's counts and `next_id`; every stream (a file's data, an
 attribute stream, the catalog itself): its extents in the record or the header, its overflow records in order,
 its blocks exactly what its length needs, every extent inside the volume; every overflow record's owner; and the
-bitmap as exactly the union of what owns each block, no block owned twice. Exit codes as fsck's: 0 clean, 1
+bitmap as exactly the union of what owns each block, no block owned twice; and (F5), on a volume otherwise sound,
+every attribute stream's items (the magic, the count, the tags valid and in order, each item inside the stream and
+at most 65,536 bytes, the pads 0, no empty stream) and `CUSTOM_ICON` against an `ICON` item. Exit codes as fsck's: 0 clean, 1
 repaired, 4 errors left, 8 an operational error (no image, an I/O error, another format version), 16 usage.
 Without `-y` it never writes. With `-y` it repairs the alternate header from a good primary, the primary from a
 good alternate (with `next_id` past every ID in the catalog), the free, file and folder counts and `next_id`; and,
 when nothing else is wrong, a folder's `entries`, overflow records no stream owns (deleted) and the bitmap's bits
 (blocks nothing owns freed, owned blocks marked); and, when nothing is left wrong, sets CLEAN, clears DAMAGED and
-writes `checked` (points 23-24, 30-31, 35). A block owned twice, or a stream that disagrees with its length, is
-reported and left. `fsck.oofs` gives the library a map of a bit a block, so that it marks owners in one pass; the
+writes `checked` (points 23-24, 30-31, 35). From F5, `-y` also sets an attribute stream's wrong count, drops a
+stream that breaks the format's rules (its blocks and overflow records then freed), and clears `CUSTOM_ICON` with no
+`ICON`, a reserved flag bit and `BUNDLE` on a file (point 45). A block owned twice, or a stream that disagrees with
+its length, is reported and left. `fsck.oofs` gives the library a map of a bit a block, so that it marks owners in one pass; the
 library alone uses its second node buffer, a window of blocks a pass.
 
 ## Mounting on Linux
@@ -136,7 +142,8 @@ header are written at `fsync` and at unmount, so a driver killed with writes not
 - Dates are the volume's, local time through the host's zone, at two-second steps: a time set by `touch` or
   `utimensat` is rounded down to an even second, and clamped to 1980-01-01 00:00:00 to 2107-12-31 23:59:58. The
   change time is the modification date; a date of 0 (none) shows as 1970-01-01. `rsync` wants
-  `--modify-window=1`. The creation date is F5's (`user.oofs.crtime`).
+  `--modify-window=1`. The creation date is `user.oofs.crtime` (below); the birth time isn't reported, as libfuse
+  3.17 has no `statx` operation.
 - Names are UTF-8 to Linux and Latin-1 on the volume, turned at this boundary. A folder lists `.`, `..` and its
   entries in OOFS's dictionary order; names are case-insensitive and keep their case. **A change of case alone**
   (`mv readme README`) never reaches the driver: the kernel finds both names are one inode and does nothing, as on
@@ -152,8 +159,42 @@ header are written at `fsync` and at unmount, so a driver killed with writes not
   cache stands in for a sector cache (`keep_cache`, no writeback cache).
 - `statfs` gives the volume's blocks and free blocks, 255 for a name's length, and as many more files as there
   are free blocks or IDs left, whichever is fewer.
-- Extended attributes are F5's (`user.oofs.*`): until then `getxattr`, `setxattr`, `listxattr` and `removexattr`
-  answer `ENOTSUP`.
+- **Types by extension:** a file made gets the type its extension gives in the registry's table
+  ([registry.md](spec/registry.md); `BINA` if none), and a rename that changes the extension gives the new one's
+  while the type is still the one the old name gave, so that a file saved through a temporary name gets its real
+  name's type; a type anyone set is kept ([format.md](spec/format.md), point 42).
+
+### Extended attributes
+
+The design's `user.oofs.*` table ([format.md](spec/format.md), point 44), read and written with any program:
+`getfattr`, `setfattr`, `cp -a`, `tar --xattrs`, `rsync -X`.
+
+| Attribute | What | Its value |
+|---|---|---|
+| `user.oofs.type`, `user.oofs.creator` | the type and creator | four bytes as they are; fewer are padded with spaces; empty or four spaces is none |
+| `user.oofs.flags` | the flags | words separated by commas: `locked`, `hidden`, `system`, `bundle` (a folder's), `customicon` (only with an `ICON` item), `archived`. `locked` is the write bits too |
+| `user.oofs.finder` | Finder info | 32 bytes as they are; fewer are padded with zeros |
+| `user.oofs.crtime` | the creation date | `YYYY-MM-DD HH:MM:SS`, the volume's own (local) time, two-second steps |
+| `user.oofs.backup` | the backup date | the same form; kept as the attribute stream's item `BKUP` (point 41) |
+| `user.oofs.a.TAG` | each item of the attribute stream | its bytes, up to 65,536; `TAG` is 1-4 printable ASCII characters, the first not a space (`CMNT`, `ICON`, `PREV` are OOFS's; a tag with no capital first is an application's) |
+| `user.oofs.change` | a folder's change counter | decimal; read only, and read by name: not listed, so that copies don't carry it |
+
+A field with nothing in it (none, 0, all zeros) isn't listed and answers `ENODATA`. The list gives the items first
+and the flags last, so that a program copying them in order sets `customicon` after `ICON` and `archived` after
+the items, whose change clears it. `tar` still drops `archived`: it writes a file's data after its attributes, and
+a data change clears the flag. Changing an item clears `ARCHIVED` and moves the folder's and the volume's change
+counters, as a write does, but not the modification date. The refusals:
+
+| What | errno |
+|---|---|
+| no such attribute, or a field with nothing in it | `ENODATA` |
+| a buffer too small for the value or the list | `ERANGE` |
+| a value past its field (5 bytes of type, 33 of Finder info) or an item past 65,536 bytes | `E2BIG` |
+| a value that isn't one (a word that isn't a flag, a date that isn't one, `bundle` on a file, `customicon` without `ICON`), an item's tag that isn't one | `EINVAL` |
+| `XATTR_CREATE` of one there, `XATTR_REPLACE` of one not there | `EEXIST`, `ENODATA` |
+| setting `user.oofs.change` | `EPERM` |
+| any other `user.*` name (set; a read is `ENODATA`), and every other namespace (`security.*`, `trusted.*`, `system.*`) | `ENOTSUP` |
+| a change on a read-only mount | `EROFS` |
 
 **What a volume refuses,** with the error a Linux program expects:
 
@@ -175,7 +216,7 @@ header are written at `fsync` and at unmount, so a driver killed with writes not
 container given `/dev/fuse` and `CAP_SYS_ADMIN`, the least FUSE needs (no `--privileged`, no other capability, no
 AppArmor or seccomp change), with no network, removed when it exits. Its image is
 [`tools/docker/Dockerfile`](tools/docker/Dockerfile): Debian 13 pinned by digest, with build-essential,
-libfuse3-dev, fuse3, pkg-config and Python 3 from Debian's archive, and pjdfstest, fsx (from xfstests) and cc65's
+libfuse3-dev, fuse3, attr, pkg-config and Python 3 from Debian's archive, and pjdfstest, fsx (from xfstests) and cc65's
 source fetched from their public repositories at pinned commits when the image is built. The working tree goes in
 on standard input as a tar (with a git bundle of `HEAD`), not by a bind mount, so the container writes nothing
 here.
@@ -183,7 +224,7 @@ here.
 ```sh
 tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads
 tools/fuse-check.sh --long           # fsx at a million operations a run
-tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads
+tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs
 ```
 
 - **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read
@@ -191,7 +232,10 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
   emptied while it is read, renames and replacements, every refusal above with its errno, the mapping's owner, mode,
   locked flag, dates and statfs, a file unlinked while open, a second mount and `fsck.oofs` refused while mounted,
   `ro` and `noatime`, and the daemon killed (after an `fsync`: the next mount recounts and unmounts clean; before
-  one: `fsck.oofs -y` repairs the bitmap). Each volume ends `fsck.oofs` clean.
+  one: `fsck.oofs -y` repairs the bitmap); and F5's: types by extension on create and rename, every `user.oofs.*`
+  attribute set, read, listed in order and removed, an item at 65,536 bytes and one past, short buffers,
+  `XATTR_CREATE` and `XATTR_REPLACE`, every refusal above, and `setfattr` and `getfattr`. Each volume ends
+  `fsck.oofs` clean.
 - **pjdfstest**, run as root on a volume mounted `umask=022`, against
   [`tests/pjdfstest-expected.txt`](tests/pjdfstest-expected.txt): every failure listed with its reason (the
   mount's owner and modes, no links, no special files, two-second dates, folders' link count, no holes); an
@@ -203,6 +247,10 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
 - **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
   volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;
   cc65 built on the volume and compiling a program. Each ends with an unmount and `fsck.oofs` clean.
+- **Extended attributes kept by real programs** (`xattrs`): a tree with a bundle, types, items (one of 40,000
+  bytes), flags (`locked` by `chmod`, `customicon` with its `ICON`, `archived`), Finder info and both dates is
+  copied with `cp -a` on the volume and through `tar --xattrs` to a second volume; `getfattr -R -d`'s dumps are the
+  same (but `archived` after `tar`, above), and each volume ends `fsck.oofs` clean.
 
 ## The plan
 
@@ -216,7 +264,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F2** | the catalog: the B-tree (insert, delete, split, merge), threads, lookup by path and by ID; the model test and the fuzzer start (built) |
 | **F3** | files: extents in the record and the overflow tree; read, write, truncate, delete (built) |
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
-| F5 | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes |
+| **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
 | F6 | crash safety: the power-cut harness, ordered writes, and the intent log if the harness shows it is needed |
 | F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |
 

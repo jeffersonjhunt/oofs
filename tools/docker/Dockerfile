@@ -1,6 +1,7 @@
-# The image tools/fuse-check.sh builds and runs oofs-fuse's tests in: libfuse 3, the FUSE tools, and the test
-# suites built from their public sources at pinned commits. Nothing here is installed on the host; the container
-# is run with --device /dev/fuse --cap-add SYS_ADMIN and nothing more (README.md, "Mounting on Linux").
+# The image tools/fuse-check.sh builds and runs oofs-fuse's tests in: libfuse 3, the FUSE tools, attr (setfattr
+# and getfattr, for the extended attributes' tests), and the test suites built from their public sources at pinned
+# commits. Nothing here is installed on the host; the container is run with --device /dev/fuse --cap-add SYS_ADMIN
+# and nothing more (README.md, "Mounting on Linux").
 #
 # The base is pinned by digest (Debian 13, trixie). Debian's packages come from its archive at build time.
 
@@ -8,7 +9,7 @@ FROM debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a47
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential pkg-config python3 libfuse3-dev fuse3 \
+        build-essential pkg-config python3 libfuse3-dev fuse3 attr \
         git ca-certificates curl autoconf automake libtool libtool-bin \
         xfslibs-dev uuid-dev libacl1-dev libattr1-dev libaio-dev libgdbm-dev libcap-dev gawk \
         perl xz-utils \

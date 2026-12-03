@@ -18,7 +18,14 @@
  *   ORPHANS, and removed at its last release; the folder is emptied and removed at mount and at unmount
  *   (format.md, point 39).
  *
- * Extended attributes are F5's: getxattr, setxattr, listxattr and removexattr answer ENOTSUP. */
+ * - Extended attributes (F5): user.oofs.type, .creator, .flags, .finder, .crtime and .backup, and each item of the
+ *   attribute stream as user.oofs.a.TAG; user.oofs.change, a folder's change counter, is read by name and not
+ *   listed. Other user.* names aren't the volume's (ENODATA, ENOTSUP to a set), and other namespaces are ENOTSUP
+ *   (README.md, "Extended attributes"; format.md, point 44).
+ * - A file made gets the type its extension gives (the registry's table), and a rename that changes the extension
+ *   gives the new one's while the type is still the old one's (point 42).
+ *
+ * The birth time isn't reported: libfuse 3.17 has no statx operation; user.oofs.crtime is the creation date. */
 #define FUSE_USE_VERSION 34
 #define _GNU_SOURCE
 #include <errno.h>
@@ -29,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #include "oofs.h"
 #include "oofs_host.h"
@@ -59,6 +67,7 @@ static struct fs {
     struct opens *open;
     size_t nopen, capopen;
     uint8_t *rbuf;
+    uint8_t *xbuf;                      /* an extended attribute's value, OOFS_ATTR_MAX bytes */
 } fs;
 
 static uint32_t open_count(uint32_t id)
@@ -481,6 +490,8 @@ static void make(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mod
         return;
     }
     err = oofs_create(&fs.v, (uint32_t)parent, n, (uint16_t)len, kind, &e);
+    if (!err && kind == OOFS_KIND_FILE)
+        err = oofs_type_arrived(&fs.v, e.id);  /* the type its extension gives (point 17) */
     if (!err && !(mode & 0222)) {
         e.flags |= OOFS_FL_LOCKED;      /* made without a write bit: locked, as vfat makes it read-only */
         err = oofs_set(&fs.v, e.id, OOFS_SET_FLAGS, &e);
@@ -647,6 +658,8 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
         return;
     }
     err = oofs_rename(&fs.v, (uint32_t)parent, n, (uint16_t)len, (uint32_t)newparent, nn, (uint16_t)nlen);
+    if (!err && src.kind == OOFS_KIND_FILE)
+        err = oofs_type_renamed(&fs.v, src.id, n, (uint16_t)len);     /* point 42 */
     fuse_reply_err(req, fmap_errno(err));
 }
 
@@ -791,30 +804,297 @@ static void op_statfs(fuse_req_t req, fuse_ino_t ino)
     fuse_reply_statfs(req, &s);
 }
 
-/* Extended attributes are F5's (user.oofs.*). */
-static void op_setxattr(fuse_req_t req, fuse_ino_t ino, const char *name, const char *value, size_t size,
-                        int flags)
+/* ---- Extended attributes (README.md, "Extended attributes") ---- */
+
+/* An errno for an extended attribute's call: the library's, but a value too long is E2BIG. */
+static int xerrno(int err)
 {
-    (void)ino; (void)name; (void)value; (void)size; (void)flags;
-    fuse_reply_err(req, ENOTSUP);
+    return err == OOFS_EFBIG ? E2BIG : fmap_errno(err);
+}
+
+/* Entry e's value of the attribute of kind k (the item tag) in fs.xbuf: its length, or a negative errno (ENODATA
+ * when the record has none: a field at none or 0, a missing item). */
+static long xvalue(const struct oofs_entry *e, int k, const uint8_t *tag)
+{
+    char *out = (char *)fs.xbuf;
+    uint32_t len = 0, d;
+    int err;
+
+    switch (k) {
+    case FX_TYPE:
+    case FX_CREATOR:
+        if (oofs_code_none(k == FX_TYPE ? e->type : e->creator))
+            return -ENODATA;
+        memcpy(out, k == FX_TYPE ? e->type : e->creator, 4);
+        return 4;
+    case FX_FLAGS:
+        return e->flags ? (long)fmap_flags_text(e->flags, out) : -ENODATA;
+    case FX_FINDER:
+        for (len = 0; len < 32 && !e->finder[len]; len++)
+            ;
+        if (len == 32)
+            return -ENODATA;
+        memcpy(out, e->finder, 32);
+        return 32;
+    case FX_CRTIME:
+        return e->created ? (long)fmap_date_text(e->created, out) : -ENODATA;
+    case FX_CHANGE:
+        if (e->kind != OOFS_KIND_FOLDER)
+            return -ENODATA;
+        return snprintf(out, 16, "%lu", (unsigned long)e->change);
+    case FX_BACKUP:
+        err = oofs_attr_get(&fs.v, e->id, (const uint8_t *)FMAP_BACKUP_TAG, fs.xbuf, 4, &len);
+        if (err == OOFS_ENOENT || err == OOFS_ERANGE || (!err && len != 4))
+            return -ENODATA;
+        if (err)
+            return -xerrno(err);
+        d = oofs_get32le(fs.xbuf);
+        return fmap_date_text(d, out) ? 19 : -ENODATA;
+    case FX_ITEM:
+        err = oofs_attr_get(&fs.v, e->id, tag, fs.xbuf, OOFS_ATTR_MAX, &len);
+        if (err == OOFS_ENOENT)
+            return -ENODATA;
+        return err ? -xerrno(err) : (long)len;
+    default:
+        return -ENODATA;
+    }
+}
+
+static void reply_sized(fuse_req_t req, const char *buf, size_t len, size_t size)
+{
+    if (size == 0)
+        fuse_reply_xattr(req, len);
+    else if (size < len)
+        fuse_reply_err(req, ERANGE);
+    else
+        fuse_reply_buf(req, buf, len);
 }
 
 static void op_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, size_t size)
 {
-    (void)ino; (void)name; (void)size;
-    fuse_reply_err(req, ENOTSUP);
+    struct oofs_entry e;
+    uint8_t tag[4];
+    int k = fmap_xattr_name(name, tag), err;
+    long n;
+
+    if (k == FX_OTHER_NS) {
+        fuse_reply_err(req, ENOTSUP);
+        return;
+    }
+    err = oofs_get(&fs.v, (uint32_t)ino, &e);
+    if (err) {
+        reply_err(req, err);
+        return;
+    }
+    n = xvalue(&e, k, tag);
+    if (n < 0)
+        fuse_reply_err(req, (int)-n);
+    else
+        reply_sized(req, (const char *)fs.xbuf, (size_t)n, size);
 }
 
+/* Add name to the list being built: 0, or -ENOMEM. */
+static int list_add(char **list, size_t *len, size_t *cap, const char *name)
+{
+    size_t n = strlen(name) + 1;
+    char *p;
+
+    if (*len + n > *cap) {
+        *cap = (*cap + n) * 2;
+        p = realloc(*list, *cap);
+        if (!p)
+            return -ENOMEM;
+        *list = p;
+    }
+    memcpy(*list + *len, name, n);
+    *len += n;
+    return 0;
+}
+
+/* The items first, then the fields, the flags last: a program that copies them in this order (cp -a, tar) sets
+ * CUSTOM_ICON after ICON and ARCHIVED after every item, which would clear it. user.oofs.change isn't listed: it is
+ * the volume's own, never copied. */
 static void op_listxattr(fuse_req_t req, fuse_ino_t ino, size_t size)
 {
-    (void)ino; (void)size;
-    fuse_reply_err(req, ENOTSUP);
+    static const int kinds[5] = { FX_TYPE, FX_CREATOR, FX_FINDER, FX_CRTIME, FX_BACKUP };
+    static const char *const names[5] = { "user.oofs.type", "user.oofs.creator", "user.oofs.finder",
+                                          "user.oofs.crtime", "user.oofs.backup" };
+    struct oofs_entry e;
+    char *list = 0, name[24];
+    size_t len = 0, cap = 0;
+    uint8_t t[4], prev[4];
+    uint32_t vlen;
+    int err = oofs_get(&fs.v, (uint32_t)ino, &e), i;
+
+    if (err) {
+        reply_err(req, err);
+        return;
+    }
+    err = oofs_attr_next(&fs.v, e.id, 0, t, &vlen);
+    while (!err) {
+        fmap_item_name(t, name);
+        if (list_add(&list, &len, &cap, name))
+            goto nomem;
+        memcpy(prev, t, 4);
+        err = oofs_attr_next(&fs.v, e.id, prev, t, &vlen);
+    }
+    if (err != OOFS_ENOENT) {
+        free(list);
+        fuse_reply_err(req, xerrno(err));
+        return;
+    }
+    for (i = 0; i < 5; i++)
+        if (xvalue(&e, kinds[i], 0) >= 0 && list_add(&list, &len, &cap, names[i]))
+            goto nomem;
+    if (e.flags && list_add(&list, &len, &cap, "user.oofs.flags"))
+        goto nomem;
+    if (len > 65536) {
+        free(list);
+        fuse_reply_err(req, E2BIG);     /* past Linux's XATTR_LIST_MAX */
+        return;
+    }
+    reply_sized(req, list, len, size);
+    free(list);
+    return;
+nomem:
+    free(list);
+    fuse_reply_err(req, ENOMEM);
+}
+
+/* Set (value, size) or, with value 0, remove the attribute of kind k: 0 or an errno. */
+static int xchange(struct oofs_entry *e, int k, const uint8_t *tag, const char *value, size_t size)
+{
+    uint8_t code[4], b[4];
+    uint16_t flags;
+    uint32_t d = 0;
+    int r;
+
+    switch (k) {
+    case FX_TYPE:
+    case FX_CREATOR:
+        r = fmap_code_parse(value ? value : "", value ? size : 0, code);
+        if (r)
+            return -r;
+        memcpy(k == FX_TYPE ? e->type : e->creator, code, 4);
+        return xerrno(oofs_set(&fs.v, e->id, k == FX_TYPE ? OOFS_SET_TYPE : OOFS_SET_CREATOR, e));
+    case FX_FLAGS:
+        r = fmap_flags_parse(value ? value : "", value ? size : 0, &flags);
+        if (r)
+            return -r;
+        e->flags = flags;
+        return xerrno(oofs_set(&fs.v, e->id, OOFS_SET_FLAGS, e));
+    case FX_FINDER:
+        if (size > 32)
+            return E2BIG;
+        memset(e->finder, 0, 32);
+        if (value)
+            memcpy(e->finder, value, size);
+        return xerrno(oofs_set(&fs.v, e->id, OOFS_SET_FINDER, e));
+    case FX_CRTIME:
+        if (value && (r = fmap_date_parse(value, size, &d)) != 0)
+            return -r;
+        e->created = d;
+        return xerrno(oofs_set(&fs.v, e->id, OOFS_SET_CREATED, e));
+    case FX_BACKUP:
+        if (!value)
+            return xerrno(oofs_attr_remove(&fs.v, e->id, (const uint8_t *)FMAP_BACKUP_TAG));
+        r = fmap_date_parse(value, size, &d);
+        if (r)
+            return -r;
+        oofs_put32le(b, d);
+        return xerrno(oofs_attr_set(&fs.v, e->id, (const uint8_t *)FMAP_BACKUP_TAG, b, 4));
+    case FX_ITEM:
+        if (!value)
+            return xerrno(oofs_attr_remove(&fs.v, e->id, tag));
+        if (size > OOFS_ATTR_MAX)
+            return E2BIG;
+        return xerrno(oofs_attr_set(&fs.v, e->id, tag, value, (uint32_t)size));
+    default:
+        return ENOTSUP;
+    }
+}
+
+static void op_setxattr(fuse_req_t req, fuse_ino_t ino, const char *name, const char *value, size_t size,
+                        int flags)
+{
+    struct oofs_entry e;
+    uint8_t tag[4];
+    int k = fmap_xattr_name(name, tag), err;
+    long have;
+
+    if (k == FX_OTHER_NS || k == FX_USER_OTHER) {
+        fuse_reply_err(req, ENOTSUP);   /* not the volume's to keep */
+        return;
+    }
+    if (k == FX_BAD_ITEM) {
+        fuse_reply_err(req, EINVAL);    /* an item's tag is 1-4 printable ASCII characters, the first not a space */
+        return;
+    }
+    if (k == FX_CHANGE) {
+        fuse_reply_err(req, EPERM);     /* the volume's own: read only */
+        return;
+    }
+    if (fs.ro) {
+        fuse_reply_err(req, EROFS);
+        return;
+    }
+    err = oofs_get(&fs.v, (uint32_t)ino, &e);
+    if (err) {
+        reply_err(req, err);
+        return;
+    }
+    if (flags & (XATTR_CREATE | XATTR_REPLACE)) {
+        have = xvalue(&e, k, tag);
+        if (have < 0 && have != -ENODATA) {
+            fuse_reply_err(req, (int)-have);
+            return;
+        }
+        if ((flags & XATTR_CREATE) && have >= 0) {
+            fuse_reply_err(req, EEXIST);
+            return;
+        }
+        if ((flags & XATTR_REPLACE) && have < 0) {
+            fuse_reply_err(req, ENODATA);
+            return;
+        }
+    }
+    fuse_reply_err(req, xchange(&e, k, tag, value ? value : "", size));
 }
 
 static void op_removexattr(fuse_req_t req, fuse_ino_t ino, const char *name)
 {
-    (void)ino; (void)name;
-    fuse_reply_err(req, ENOTSUP);
+    struct oofs_entry e;
+    uint8_t tag[4];
+    int k = fmap_xattr_name(name, tag), err;
+    long have;
+
+    if (k == FX_OTHER_NS) {
+        fuse_reply_err(req, ENOTSUP);
+        return;
+    }
+    if (k == FX_USER_OTHER || k == FX_BAD_ITEM) {
+        fuse_reply_err(req, ENODATA);
+        return;
+    }
+    if (k == FX_CHANGE) {
+        fuse_reply_err(req, EPERM);
+        return;
+    }
+    if (fs.ro) {
+        fuse_reply_err(req, EROFS);
+        return;
+    }
+    err = oofs_get(&fs.v, (uint32_t)ino, &e);
+    if (err) {
+        reply_err(req, err);
+        return;
+    }
+    have = xvalue(&e, k, tag);
+    if (have < 0) {
+        fuse_reply_err(req, (int)-have);
+        return;
+    }
+    fuse_reply_err(req, xchange(&e, k, tag, 0, 0));
 }
 
 static void op_init(void *userdata, struct fuse_conn_info *conn)
@@ -976,7 +1256,8 @@ int main(int argc, char **argv)
     }
     fs.nodes = malloc(OOFS_NODE_BUFS * OOFS_NODE_MAX);
     fs.rbuf = malloc(READ_MAX);
-    if (!fs.nodes || !fs.rbuf)
+    fs.xbuf = malloc(OOFS_ATTR_MAX);
+    if (!fs.nodes || !fs.rbuf || !fs.xbuf)
         return 8;
     fs.clk.fixed = 0;
     oofs_init(&fs.v, &fs.dev.dev, oofs_hostclock, &fs.clk, fs.nodes, OOFS_NODE_MAX);

@@ -368,7 +368,20 @@ Tags are unique in a stream and the items are in ascending order of their tags' 
 after the last item's pad (`attr_length` = 8 + Σ(8 + *L* rounded up to even)). An empty stream is no stream:
 `attr_length` 0, not 8. FUSE shows each item as the extended attribute `user.oofs.a.TAG`. Tags with an upper-case first
 letter are OOFS's to assign (`ICON` a custom icon, `CMNT` a comment, `PREV` a preview), others the applications'
-([point 16](#decided-at-f0)); the items' contents are F5's.
+([point 16](#decided-at-f0)).
+
+***Decided at F5*** ([points 40, 41 and 43](#open-in-version-0)), decided by the owner on 2026-12-03 as recommended:
+
+- **Limits.** An item's value is at most 65,536 bytes (*L* ≤ 65,536: Linux's largest extended attribute), and a
+  stream holds at most 65,535 items (its `u16` count). A reader refuses a stream that breaks any rule above, and
+  `fsck.oofs` reports it.
+- **The tags OOFS assigns:** `BKUP`, the backup date: 4 bytes, a [date](#dates). `CMNT`, a comment: Latin-1 text,
+  no terminator. `ICON` and `PREV`: the GUI's, their forms the icon format's (the design's open question); the
+  driver keeps their bytes. `CUSTOM_ICON` is set only while `ICON` is there ([flags](#flags)).
+- **A change** to an item rewrites the stream in place: the stream grows first, if it must (all or nothing: a full
+  volume changes nothing), the items after the one changed move, and it shrinks last; removing the last item frees
+  the stream. A change moves what a change to the stream moves ([point 37](#open-in-version-0)): `ARCHIVED`
+  cleared, the parent folder's `change` and the volume's `change` and `modified`, not the record's `modified`.
 
 ## Dates
 
@@ -391,16 +404,21 @@ An odd second is rounded down.
 than a day old (Linux's `relatime`), so that reading a folder's files doesn't write the catalog for each; a
 `noatime` mount never writes it ([point 1](#decided-at-f0)).
 
+**The backup date** has no field in the record: ***proposed at F5*** ([point 41](#open-in-version-0)), it is the
+attribute stream's item `BKUP`, 4 bytes, a date, on the files a backup tool has dated.
+
 ## Types and creators
 
 `char[4]` each: four bytes, compared as a `u32` for equality only. Four 0 bytes or four spaces mean none; a driver
 writes 0s. The driver keeps any four bytes as they are.
 
-***Proposed ([open point 17](#open-in-version-0)):*** who assigns the codes is [registry.md](registry.md)'s rule. A
+***Decided ([point 17](#open-in-version-0)):*** who assigns the codes is [registry.md](registry.md)'s rule. A
 code that holds an upper-case letter is assigned only by the registry, [`registry.txt`](registry.txt); a code with
 none (all lower case, `mydb`) is free for private use and never registered. A code is printable ASCII, with no
 leading space, padded with spaces at its end (`ZIP `). The registry's extension table gives a type (`.COM` to
-`OCOM`, `.TXT` to `TEXT`, `.SID` to `SIDF`, ...) only to a file that arrives without one, else `BINA`.
+`OCOM`, `.TXT` to `TEXT`, `.SID` to `SIDF`, ...), and a creator where an entry names one, only to a file that
+arrives without one, else `BINA`; and, ***proposed at F5*** ([point 42](#open-in-version-0)), a rename that changes
+the extension gives the new one's while the type and creator are still the ones the old name's gave.
 
 A document opens with its creator, else its type's owner (the application whose manifest declares the type), else
 an application whose manifest lists it under `OPENWITH`. A type's class ([open point 18](#open-in-version-0)) is
@@ -415,13 +433,17 @@ The `u16` at record offset 2:
 
 | Bit | Name | Meaning |
 |---|---|---|
-| 0 | `LOCKED` | can't be written, truncated, renamed, moved or deleted, nor its metadata changed but for this flag and `accessed`. FUSE shows it as the write bits clear |
+| 0 | `LOCKED` | can't be written, truncated, renamed, moved or deleted, nor its metadata changed but for this flag and `accessed`. FUSE shows it as the write bits clear; the library enforces nothing, each driver what its system's permissions allow ([point 38](#open-in-version-0)) |
 | 1 | `HIDDEN` | not shown in a listing unless asked |
 | 2 | `SYSTEM` | the system's own |
 | 3 | `BUNDLE` | a folder the system treats as one thing (an application or a document). A folder's only; on a file it is an error |
-| 4 | `CUSTOM_ICON` | the attribute stream holds the icon |
+| 4 | `CUSTOM_ICON` | the attribute stream holds the icon: set only while it holds an `ICON` item, cleared when that item is removed ([point 43](#open-in-version-0)) |
 | 5 | `ARCHIVED` | set by a backup tool; cleared by the driver when the data or attribute stream changes (CP/M's ARC) |
 | 6-15 | | reserved |
+
+A driver refuses a reserved bit, `BUNDLE` on a file and `CUSTOM_ICON` without `ICON` (`EINVAL` to Linux);
+`fsck.oofs` reports each, and with `-y`, on a volume otherwise sound, clears the bit that can't be and keeps the
+rest.
 
 ## Change counters
 
@@ -429,7 +451,8 @@ The `u16` at record offset 2:
 past 2^32 − 1 to 0 is harmless.
 
 - A **folder's** goes up by one whenever an entry is added to it, removed, renamed, or any field of an entry's
-  record a listing shows changes (flags, type, creator, dates but `accessed`, lengths, Finder info).
+  record a listing shows changes (flags, type, creator, dates but `accessed`, lengths, Finder info), its attribute
+  stream's items among them.
 - The **volume's** goes up by one whenever anything on the volume changes, `accessed` aside.
 
 `mkfs.oofs` starts both at 1.
@@ -552,17 +575,23 @@ above states each as a rule.
 
 ## Open in version 0
 
-***Proposed,*** for the owner:
+***Decided at F5*** (decided by the owner on 2026-12-03 as recommended):
 
 17. **The registry and its rule** ([registry.md](registry.md)): a type, creator or class code holding an
     upper-case letter is assigned only by the registry ([`registry.txt`](registry.txt), a seed that grows by
     additions only); an all-lower-case code is free for private use and never registered; printable ASCII, no
     leading space, padded with spaces at the end; four spaces or four 0 bytes mean none. The extension table there
-    gives a type only to a file that arrives without one. **Recommend: as stated.**
+    gives a type only to a file that arrives without one. **Decided: as stated.** F5 builds to it: the table is
+    generated into the library (`include/oofs_registry.h`, by `tools/check_registry.py --write`, which checks it is
+    current), an extension's entry may name a creator too (none does yet), and `oofs-fuse` gives a file it makes
+    the type its extension gives; point 42 adds the rename.
 18. **The class table** ([registry.md, "The class table"](registry.md#the-class-table)): each type has exactly one
     class (`TEXT`, `IMAG`, `SOND`, `MOVI`, `ARCH`, `EXEC`, `DOCU`, `DATA`), so that a manifest's `OPENWITH` can name
     a class and the Finder can draw a generic icon by class. It lives in the desktop database, never in the catalog
-    record. **Recommend: as stated, settled at F5 with the manifest.**
+    record. **Decided: as stated.** F5 builds to it: `tools/check_registry.py` checks that every type has exactly
+    one registered class, and that registry.md's type table and class table say what `registry.txt` says. The
+    library holds no class (a file system has no use for one); a manifest names one as `class:IMAG`, its checks
+    F7's.
 
 ***Raised at F1*** (`liboofs`'s base, `mkfs.oofs`, `fsck.oofs`), decided by the owner on 2026-12-03 as recommended;
 the code does what each says:
@@ -591,7 +620,7 @@ the code does what each says:
 25. **`writer` on a new volume.** "Who last mounted it read-write": **recommend** that `mkfs.oofs` writes its own
     code (`OOFL`), so the field is never empty.
 
-***Raised at F2*** (the catalog), for the owner. F2 does what each recommends (point 26's catalog past 8 extents
+***Raised at F2*** (the catalog), decided by the owner on 2026-12-03 as recommended. F2 does what each recommends (point 26's catalog past 8 extents
 was F3's: [point 32](#open-in-version-0)):
 
 26. **Growing a tree.** The spec says a tree's length is its blocks and that the catalog's extents past 8 go in the
@@ -636,7 +665,7 @@ was F3's: [point 32](#open-in-version-0)):
     `file_count` and `folder_count` recounted, and `change` up by one. **Recommend: as built.**
 
 
-***Raised at F3*** (files), for the owner. F3 does what each recommends:
+***Raised at F3*** (files), decided by the owner on 2026-12-03 as recommended. F3 does what each recommends:
 
 32. **The catalog past the header's 8 extents, and the extents tree's 8** (point 26's "until F3"). **Recommend, as
     F3 builds it:** when the catalog's growth needs a ninth extent, the extents tree is first given room for one
@@ -681,7 +710,7 @@ was F3's: [point 32](#open-in-version-0)):
     written when `accessed` is older than `modified` (strictly: equal isn't older) or more than a day older than
     now, and only on a read-write mount without `noatime`.
 
-***Raised at F4*** (`oofs-fuse`), for the owner. F4 does what each recommends:
+***Raised at F4*** (`oofs-fuse`), decided by the owner on 2026-12-03 as recommended. F4 does what each recommends:
 
 38. **What LOCKED forbids, and who enforces it.** [Flags](#flags) says a LOCKED record "can't be written,
     truncated, renamed, moved or deleted, nor its metadata changed but for this flag and `accessed`", and the design
@@ -703,3 +732,62 @@ was F3's: [point 32](#open-in-version-0)):
     ID (6 to 15) as their parent instead of a name, out of every listing; F6, with the intent log, is the place to
     decide. A rename over an existing file is two library calls (the target removed or orphaned, then the rename):
     one of the operations the design already gives the intent log.
+
+***Raised at F5*** (metadata), decided by the owner on 2026-12-03 as recommended. F5 does what each recommends:
+
+40. **The attribute stream's limits, and how a change is made.** F0 gave the stream's form but no limits, and
+    nothing about how an item changes. **Recommend, as built:** an item's value at most 65,536 bytes, Linux's
+    largest extended attribute (`XATTR_SIZE_MAX`), so that every item reaches Linux and every Linux value fits
+    (`OOFS_EFBIG`, `E2BIG` to Linux, past it); at most 65,535 items, the count's range (`ENOSPC`); no limit on the
+    stream but a stream's. Every call reads all the stream's item headers and refuses a stream that breaks a rule
+    (`OOFS_ECORRUPT`, `EUCLEAN`), so no change builds on a damaged one. A set or remove rewrites the stream in place:
+    it grows first (all or nothing on a full volume), the items after move a node buffer at a time, it shrinks
+    last, and the record is written once at the end; removing the last item frees the stream. A crash in the middle
+    leaves a stream `fsck.oofs` reports and `-y` drops (point 45): F6's harness decides whether that is enough. The
+    format itself is F0's, unchanged: a volume F4 wrote reads the same, and the golden image's `CMNT` item with it.
+41. **The backup date.** The design and F5's plan name a backup date, but the record has no field for one (a file
+    record has no reserved bytes). **Recommend:** the attribute stream's item `BKUP`, 4 bytes, a date, shown to Linux
+    as `user.oofs.backup`; most files never have one, so it costs nothing in the record, and `ARCHIVED` stays the
+    backup tool's marker. Setting it clears `ARCHIVED`, as any item does, so a tool sets the date and then the
+    flag. Should the owner want it in the record instead, version 0 can still grow the record's fixed bytes to 104
+    (images are disposable).
+42. **Types by extension: what an extension is, and a rename.** [registry.md](registry.md) says an extension never
+    changes a type once a file has one ("renaming `NOTES.TXT` to `NOTES.DOC` keeps `TEXT`"). But Linux programs
+    save through a temporary name and a rename (editors, `git`, `rsync`, compilers' outputs): the file arrives as
+    `x.tmp`, gets `BINA`, and keeps it under its real name. **Recommend, as built:** a rename that changes the
+    extension gives the new extension's type (and creator) only while the file's type and creator are still the
+    ones its old name's extension gave (`BINA` and none for no extension); a type or creator anyone set is kept.
+    `NOTES.TXT` to `NOTES.DOC` then becomes `BINA` (`DOC` has no entry), as it would arriving under that name. An
+    extension is what follows the name's last `.`, when that isn't its first character (`.profile` has none), 1-8
+    ASCII letters and digits, in any case. These are the library's helpers (`oofs_type_arrived`,
+    `oofs_type_renamed`), which `oofs-fuse` calls; the library's create and rename set no type. A create through
+    `oofs-fuse` is two catalog changes (the record, then its type), so the folder's counter moves twice; it is
+    compared only for equality.
+43. **`CUSTOM_ICON` and `ICON`.** "The attribute stream holds the icon" leaves open what keeps the two in step.
+    **Recommend, as built:** `CUSTOM_ICON` is set only while the stream holds `ICON` (setting it otherwise is
+    `OOFS_EINVAL`), removing `ICON` clears it, and `fsck.oofs` reports one without the other and `-y` clears the
+    flag. Setting `ICON` doesn't set the flag: whether to show it is the GUI's choice.
+44. **The extended attributes' forms** (oofs-fuse; the design names the attributes, not their values).
+    **Recommend, as built:** `user.oofs.type` and `.creator`, four bytes as they are (fewer padded with spaces;
+    none is no attribute); `.flags`, words separated by commas (`locked`, `hidden`, `system`, `bundle`,
+    `customicon`, `archived`: the design's list and `ARCHIVED`); `.finder`, 32 bytes (fewer padded with zeros);
+    `.crtime` and `.backup`, `YYYY-MM-DD HH:MM:SS` in the volume's own time, so that a copy between volumes is
+    exact whatever the host's zone; `.a.TAG` for each item, the tag's trailing spaces left off; `.change`, a
+    folder's counter in decimal, read only and read by name but not listed, so that `cp -a` and `tar` don't carry a
+    counter that is the volume's own. A field with nothing in it (none, 0, all zeros) isn't listed, and is
+    `ENODATA`. The list gives the items first and the flags last, so that a program copying them in order sets
+    `CUSTOM_ICON` after `ICON` and `ARCHIVED` after the items (whose change would clear it); `tar` still loses
+    `ARCHIVED`, as it writes a file's data after its attributes, which is the flag's rule working. Refusals:
+    `ERANGE` for a short buffer, `E2BIG` past a field's size or an item's limit, `EINVAL` for a malformed value or
+    tag, `ENOTSUP` for a `user.*` name the volume doesn't map and for every other namespace, `EPERM` for `.change`.
+    The birth time isn't reported to Linux: libfuse 3.17 has no `statx` operation; `user.oofs.crtime` is the
+    creation date until a libfuse that has one.
+45. **What `fsck.oofs` checks of the attribute streams, and what `-y` repairs** (point 35 left the items to F5).
+    **Recommend, as built:** on a volume otherwise sound, each stream's magic, version, count, tags (valid,
+    ascending, unique), every item inside the stream and within the limit, every pad byte 0, no empty stream; and
+    `CUSTOM_ICON` against `ICON`. `-y` sets a wrong count when all else is sound, clears `CUSTOM_ICON` without
+    `ICON`, a reserved flag bit and `BUNDLE` on a file (the flags F2's walk reports; the others kept), and drops a
+    stream that breaks any other rule (its length and extent set to 0 in the record, its blocks
+    and overflow records then freed by the passes after, as any nobody owns): its bytes are unreadable to every
+    driver, as `e2fsck` drops a bad extended attribute block. F5 also found that F3's `fsck.oofs` took the root's
+    attribute stream's overflow records (ID 1, under 16) for orphans, which `-y` deleted; they are the root's now.

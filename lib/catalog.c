@@ -610,17 +610,44 @@ static uint8_t put_date(uint8_t *p, uint32_t d, uint8_t which, uint8_t bit)
     return 1;
 }
 
+/* The record in v->node at v->path[0] changed (any), in a field a listing shows (listed): written, and for a
+ * listed field the parent folder's change counter and the volume's moved. */
+static int set_done(struct oofs *v, uint32_t parent, uint8_t any, uint8_t listed)
+{
+    int err;
+
+    if (!any)
+        return OOFS_OK;
+    err = oofs_node_write(v, &v->cat, v->path[0].node, v->node);
+    if (err || !listed)
+        return err;
+    if (parent) {
+        err = oofs_cat_bump(v, parent);
+        if (err)
+            return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
+    }
+    volume_touch(v, oofs_now(v));
+    return OOFS_OK;
+}
+
 int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e)
 {
+    static const uint8_t icon[4] = { 'I', 'C', 'O', 'N' };
     uint8_t *r, *d, listed = 0, any;
     uint8_t b[4];
-    uint32_t parent, now;
+    uint32_t parent, len;
     int err = writable(v);
 
     if (err)
         return err;
     if ((which & OOFS_SET_FLAGS) && (e->flags & ~OOFS_FL_KNOWN))
         return OOFS_EINVAL;
+    if ((which & OOFS_SET_FLAGS) && (e->flags & OOFS_FL_CUSTOM_ICON)) {
+        /* CUSTOM_ICON only while the attribute stream holds the icon (point 43) */
+        err = oofs_attr_get(v, id, icon, 0, 0, &len);
+        if (err)
+            return err == OOFS_ENOENT ? OOFS_EINVAL : err;
+    }
     if (((which & OOFS_SET_CREATED) && !date_ok(e->created))
         || ((which & OOFS_SET_MODIFIED) && !date_ok(e->modified))
         || ((which & OOFS_SET_ACCESSED) && !date_ok(e->accessed)))
@@ -646,17 +673,18 @@ int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry
     }
     oofs_put32le(b, e->accessed);
     any = (uint8_t)(listed | put4(d + R_ACCESSED, b, which, OOFS_SET_ACCESSED));
-    if (!any)
-        return OOFS_OK;
-    err = oofs_node_write(v, &v->cat, v->path[0].node, v->node);
-    if (err || !listed)
+    return set_done(v, parent, any, listed);
+}
+
+int oofs_cat_set_codes(struct oofs *v, uint32_t id, const uint8_t *type, const uint8_t *creator)
+{
+    uint8_t *r, *d, listed;
+    int err = writable(v);
+
+    if (!err)
+        err = oofs_cat_find(v, id, &r, &d);
+    if (err)
         return err;
-    now = oofs_now(v);
-    if (parent) {
-        err = oofs_cat_bump(v, parent);
-        if (err)
-            return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
-    }
-    volume_touch(v, now);
-    return OOFS_OK;
+    listed = (uint8_t)(put4(d + R_TYPE, type, type ? 1 : 0, 1) | put4(d + R_CREATOR, creator, creator ? 1 : 0, 1));
+    return set_done(v, oofs_get32le(r), listed, listed);
 }

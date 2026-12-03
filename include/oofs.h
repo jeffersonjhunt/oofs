@@ -20,6 +20,9 @@
  *
  * F4 adds: oofs_set, a record's flags, dates, type, creator and Finder info changed in place (lib/catalog.c), for
  * the FUSE driver's setattr (fuse/).
+ *
+ * F5 adds: the attribute stream's items (lib/attr.c), types by extension (lib/types.c, from the registry), the
+ * flags' rules in oofs_set, and fsck's checks of every attribute stream's items and of the flags.
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -385,8 +388,9 @@ struct oofs_file {
 };
 /* A file's data: OOFS_ENOENT if no such ID, OOFS_EISDIR for a folder. */
 int oofs_open(struct oofs *v, uint32_t id, struct oofs_file *f);
-/* A stream of a file or folder: the data (a file's only) or the attribute stream, whose bytes are kept as written
- * (their items are F5's). */
+/* A stream of a file or folder: the data (a file's only) or the attribute stream, raw: its bytes are kept as
+ * written, unchecked (fsck's tools and tests use it). The items go through oofs_attr_* below, which keep the
+ * format's rules. */
 int oofs_open_fork(struct oofs *v, uint32_t id, uint8_t fork, struct oofs_file *f);
 /* Read up to len bytes at off into buf: *got the bytes read, 0 at or past the end. The access date follows the
  * relatime rule on a read-write mount without OOFS_MOUNT_NOATIME. */
@@ -398,6 +402,51 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
 /* Set the length: shrinking frees blocks and overflow records, growing fills with zeros. OOFS_ENOSPC leaves the
  * file as it was. */
 int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length);
+
+/* ---- The attribute stream's items (spec/format.md, "The attribute stream"; F5) ----
+ *
+ * A file's or folder's attribute stream holds tagged items, unique and in ascending order of their tags' bytes.
+ * A tag is four bytes, each $20-$7E, the first not a space. Every call reads the whole stream's item headers and
+ * refuses one that breaks the format's rules (OOFS_ECORRUPT): fsck.oofs reports it. A set or a remove rewrites
+ * the stream in place, moving the items after the one it changes; it is all or nothing when the volume is full
+ * (OOFS_ENOSPC). Removing the last item frees the stream: an empty stream is no stream. A change sets no
+ * modification date (that is the data's) but clears ARCHIVED and moves the parent folder's and the volume's change
+ * counters (point 37); removing ICON clears CUSTOM_ICON (point 43). The library refuses nothing for LOCKED (point
+ * 38). */
+#define OOFS_ATTR_MAX       65536UL     /* an item's longest value, in bytes: Linux's XATTR_SIZE_MAX (point 40) */
+#define OOFS_ATTR_ITEMS_MAX 65535u      /* items in a stream at most: its u16 count */
+#define OOFS_ATTR_HDR       8           /* the stream's header, and each item's: its tag and length */
+/* 1 if tag (4 bytes) is a valid tag. */
+int oofs_attr_tag_ok(const uint8_t *tag);
+/* The value of item tag of id: *len its length; its bytes in buf unless buf is 0. OOFS_ENOENT if there is no such
+ * item, OOFS_ERANGE (with *len) if cap is smaller than the value, OOFS_EINVAL for a bad tag. */
+int oofs_attr_get(struct oofs *v, uint32_t id, const uint8_t *tag, void *buf, uint32_t cap, uint32_t *len);
+/* The item after tag after (0: the first): its tag in tag and its value's length in *len. OOFS_ENOENT past the
+ * last. */
+int oofs_attr_next(struct oofs *v, uint32_t id, const uint8_t *after, uint8_t *tag, uint32_t *len);
+/* Set item tag to len bytes from buf, adding it or replacing its value. OOFS_EFBIG over OOFS_ATTR_MAX bytes (or
+ * a stream past 4 GiB - 1), OOFS_ENOSPC for a full volume or a 65,536th item, OOFS_EINVAL for a bad tag. */
+int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *buf, uint32_t len);
+/* Remove item tag: OOFS_ENOENT if there is none. */
+int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag);
+
+/* ---- Types and creators (spec/registry.md; points 17 and 42; F5) ----
+ *
+ * The registry's extension table (spec/registry.txt, generated into oofs_registry.h) gives a type, and a creator
+ * where it names one, to a file that arrives without a type; nothing else is BINA. These are helpers a driver
+ * chooses to call: the library's create and rename set no type themselves. */
+/* 1 if code (4 bytes) means none: four 0 bytes or four spaces. */
+int oofs_code_none(const uint8_t *code);
+/* The type (and creator, four 0 bytes if none) that name's extension gives: 1 if the table has its extension,
+ * else 0 with BINA. The extension is what follows the name's last '.', not its first character, 1-8 ASCII letters
+ * and digits, in any case. */
+int oofs_type_by_ext(const uint8_t *name, uint16_t len, uint8_t *type, uint8_t *creator);
+/* A file that arrived without a type gets its name's: id's type, if none, set by oofs_type_by_ext (its creator
+ * too, if it has none and the table names one). A folder, or a file with a type, is left as it is. */
+int oofs_type_arrived(struct oofs *v, uint32_t id);
+/* After id was renamed from old_name: a file whose type is still the one old_name's extension gave (BINA for
+ * none), and with no creator, gets its new name's (point 42). Anything else is left as it is. */
+int oofs_type_renamed(struct oofs *v, uint32_t id, const uint8_t *old_name, uint16_t old_len);
 
 /* ---- Checking (fsck.oofs) ---- */
 #define OOFS_CHK_REPAIR 0x01          /* repair what is safe (format.md, point 35); CLEAN once the volume is whole */

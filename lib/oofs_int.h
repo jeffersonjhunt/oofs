@@ -141,9 +141,21 @@ int oofs_stream_trim(struct oofs *v, struct oofs_stream *s, uint32_t nb);
 int oofs_stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, uint32_t n, uint8_t *buf,
                    uint8_t mode, uint32_t limit);
 
+/* ---- Files (file.c), for the attribute stream's items (attr.c) ---- */
+/* f's stream from its record: s (its extents in v->slots) and its length. */
+int oofs_file_load(struct oofs *v, const struct oofs_file *f, struct oofs_stream *s, uint32_t *length);
+/* The stream changed: its length and extents back in the record, the data's modification date (the data fork's
+ * only), ARCHIVED and the flags in clear cleared, the parent folder's and the volume's change counters up. */
+int oofs_file_store(struct oofs *v, const struct oofs_file *f, const struct oofs_stream *s, uint32_t length,
+                    uint16_t clear);
+/* Zeros over the rest of the stream's last block past length, when that block is new (its index >= old). */
+int oofs_file_zero_tail(struct oofs *v, const struct oofs_stream *s, uint32_t length, uint32_t old);
+
 /* ---- The catalog, for files (catalog.c) ---- */
 /* The record of id, through its thread: left in v->node (v->path[0]), *rec its bytes and *data its fields. */
 int oofs_cat_find(struct oofs *v, uint32_t id, uint8_t **rec, uint8_t **data);
+/* Set id's type and creator (either 0: kept), as oofs_set does. */
+int oofs_cat_set_codes(struct oofs *v, uint32_t id, const uint8_t *type, const uint8_t *creator);
 /* Folder id's change counter up by one (a listing's field of an entry changed). */
 int oofs_cat_bump(struct oofs *v, uint32_t id);
 /* Free both streams of a record whose fields were at d (copied first: the record is gone). */
@@ -160,6 +172,7 @@ struct oofs_chk {
     uint32_t max_id, files, folders;
     uint32_t claimed;               /* overflow records on a stream's chain */
     uint32_t entries_bad;           /* folders' entries found wrong, with repair asked: mended after the walk */
+    uint32_t flags_bad;             /* records' flags that can't be, with repair asked: mended by oofs_chk_attrs */
     uint8_t  cat_walked;            /* the catalog was walked to its end */
 };
 void oofs_chk_fixed(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b);
@@ -171,6 +184,11 @@ void oofs_chk_stream(struct oofs_chk *c, uint32_t id, uint8_t fork, const struct
 /* The extents tree's records: their owner (orphans reported, or with repair and trusted deleted), and those owned
  * but on no stream's chain. */
 int oofs_chk_overflow(struct oofs_chk *c, uint8_t trusted);
+/* Every record's attribute stream against the format's rules, and CUSTOM_ICON against its ICON item (attr.c):
+ * errors reported, or with repair mended: a wrong count set, a stream that breaks a rule dropped (its blocks and
+ * overflow records left for the passes after), CUSTOM_ICON cleared, and the flags the walk noted (a reserved bit,
+ * BUNDLE on a file) cleared. Run on a volume otherwise sound. */
+int oofs_chk_attrs(struct oofs_chk *c);
 /* Each folder's entries counted again and set (repair, after a walk found some wrong). */
 int oofs_chk_mend_entries(struct oofs_chk *c);
 /* The bitmap against what owns each block: the reserved areas, both trees, every stream; doubly owned blocks

@@ -297,8 +297,12 @@ static void check_entry(struct walk *w, const uint8_t *r, uint16_t len, uint16_t
 
     /* the fields */
     flags = oofs_get16le(d + 2);
-    if ((flags & 0xFFC0u) || (kind == OOFS_KIND_FILE && (flags & 0x0008u)))
-        err(w, "the record for %lu has flags %lu that can't be", id, flags);
+    if ((flags & 0xFFC0u) || (kind == OOFS_KIND_FILE && (flags & 0x0008u))) {
+        if (w->c->repair)
+            w->c->flags_bad++;          /* cleared after the walk (attr.c), if the volume is otherwise sound */
+        else
+            err(w, "the record for %lu has flags %lu that can't be", id, flags);
+    }
     for (i = 16; i <= 24; i += 4) {
         date = oofs_get32le(d + i);
         if (date && !oofs_date_valid(date))
