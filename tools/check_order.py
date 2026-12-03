@@ -16,9 +16,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXCLUDED = set(range(0x00, 0x20)) | set(range(0x7F, 0xA0)) | {ord("/"), ord(":")}
-CAPITAL_FIRST = 133
-EXCLUDED_FIRST = 189
+# The controls, "/", ":", and the no-break space and soft hyphen (refused as look-alikes, the owner, 2026-12-03).
+EXCLUDED = set(range(0x00, 0x20)) | set(range(0x7F, 0xA0)) | {ord("/"), ord(":"), 0xA0, 0xAD}
+CAPITAL_FIRST = 131
+EXCLUDED_FIRST = 187
 
 failures = []
 
@@ -136,7 +137,10 @@ def check_examples(order, fold):
     expect(key("ZEBRA", order, fold) == key("zebra", order, fold), "ZEBRA and zebra differ")
 
     # The placements order.md states, one by one.
-    in_order([" ", " ", "!", "~", "¡", "¿", "×", "÷", "0"],
+    for c in (0xA0, 0xAD):
+        expect(order[c] >= EXCLUDED_FIRST, "%s is not excluded (refused as a look-alike)" % show(c))
+    expect(len(EXCLUDED) == 69 and 256 - EXCLUDED_FIRST == 69, "not 69 excluded codes")
+    in_order([" ", "!", "~", "\u00a1", "\u00bf", "\u00d7", "\u00f7", "0"],
              "spaces, then ASCII symbols, then Latin-1 symbols, then digits")
     in_order(["0", "1", "¹", "2", "²", "3", "³", "4", "9", "a"],
              "superscripts after their digits, digits before letters")
@@ -184,7 +188,7 @@ def main():
             print("check_order: ... and %d more" % (len(failures) - 40), file=sys.stderr)
         print("check_order: %d failures" % len(failures), file=sys.stderr)
         return 1
-    print("check_order: ok (256 places; 133 folded, 56 capitals, 67 excluded; fold one to one; examples hold)")
+    print("check_order: ok (256 places; 131 folded, 56 capitals, 69 excluded; fold one to one; examples hold)")
     return 0
 
 

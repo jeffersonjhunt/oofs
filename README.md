@@ -20,16 +20,20 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 
 | Path | What |
 |---|---|
-| [`spec/format.md`](spec/format.md) | the on-disk format, version 0: the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, and the points open for the owner |
+| [`spec/format.md`](spec/format.md) | the on-disk format, version 0: the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, the points decided at F0 and those still open |
 | [`spec/order.md`](spec/order.md) | how a name becomes a key: the fold to lower case and the 256-place order |
 | `spec/order.bin`, `spec/fold.bin` | the order and fold tables, 256 bytes each (generated) |
 | [`include/oofs_order.h`](include/oofs_order.h) | the same tables for the C (generated) |
 | [`tools/gen_order.py`](tools/gen_order.py) | writes the three files above |
 | [`tools/check_order.py`](tools/check_order.py) | checks the tables against order.md's rules; fails loudly |
+| [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
+| [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
+| [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types |
 
 ```sh
 python3 -I tools/gen_order.py      # regenerate the tables
 python3 -I tools/check_order.py    # check them
+python3 -I tools/check_registry.py # check the registry
 ```
 
 Both need only Python 3's standard library.

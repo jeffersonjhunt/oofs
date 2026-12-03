@@ -18,7 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # --- The character classes --------------------------------------------------------
 
-EXCLUDED = set(range(0x00, 0x20)) | set(range(0x7F, 0xA0)) | {0x2F, 0x3A}  # controls, '/', ':'
+# Controls, '/', ':', and the no-break space and soft hyphen (look-alikes: the owner, 2026-12-03).
+EXCLUDED = set(range(0x00, 0x20)) | set(range(0x7F, 0xA0)) | {0x2F, 0x3A, 0xA0, 0xAD}
 
 # Capitals and their small letters: A-Z, and Latin-1's C0-DE but for the multiplication sign.
 CAPITALS = [c for c in range(0x41, 0x5B)] + [c for c in range(0xC0, 0xDF) if c != 0xD7]
@@ -34,10 +35,10 @@ def L(s):
     return [ord(ch) for ch in s]
 
 
-SPACES = L("  ")                      # space, no-break space
+SPACES = [0x20]                                 # the space alone
 ASCII_SYMBOLS = [c for c in range(0x21, 0x7F)
                  if not chr(c).isalnum() and c not in EXCLUDED]
-LATIN1_SYMBOLS = ([c for c in range(0xA1, 0xC0) if c not in (0xB2, 0xB3, 0xB9)]
+LATIN1_SYMBOLS = ([c for c in range(0xA1, 0xC0) if c not in (0xB2, 0xB3, 0xB9) and c not in EXCLUDED]
                   + [0xD7, 0xF7])                 # with x and the division sign; superscripts go with digits
 DIGITS = L("01¹2²3³456789")       # each superscript after its digit
 

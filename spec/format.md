@@ -8,7 +8,8 @@ tree) and is not compatible with it.
 
 **Version 0 is a working draft.** Images made to it are disposable: a driver refuses any volume whose version isn't
 its own ([the version rule](#the-version-rule)). Version 1 is the first frozen one, before OODOS 2.x's driver ships.
-Points the owner hasn't decided are marked ***proposed*** and gathered in [Open in version 0](#open-in-version-0).
+The points this spec raised were decided by the owner on 2026-12-03 ([Decided at F0](#decided-at-f0)); what is
+still to decide is marked ***proposed*** and gathered in [Open in version 0](#open-in-version-0).
 
 Contents: [conventions](#conventions), [the volume](#the-volume), [the volume header](#the-volume-header),
 [reserved IDs](#reserved-file-ids), [extents and streams](#extents-and-streams), [the bitmap](#the-allocation-bitmap),
@@ -16,7 +17,7 @@ Contents: [conventions](#conventions), [the volume](#the-volume), [the volume he
 [the attribute stream](#the-attribute-stream), [dates](#dates), [types and creators](#types-and-creators),
 [flags](#flags), [change counters](#change-counters), [the intent log](#the-intent-log),
 [a new volume](#a-new-volume), [sizes](#record-and-node-sizes), [the version rule](#the-version-rule),
-[open points](#open-in-version-0).
+[decided at F0](#decided-at-f0), [open points](#open-in-version-0).
 
 ## Conventions
 
@@ -67,7 +68,7 @@ volume's last 512 bytes.
 | `0x00A` | `u16` | `volume_flags` | bit 0 `CLEAN`: the volume isn't mounted for writing, and was last unmounted cleanly; cleared (and written) when a driver mounts it read-write, set again at its unmount. Bit 1 `LOCKED`: a driver mounts it read-only. Bit 2 `DAMAGED`: a driver or `fsck.oofs` found it inconsistent; mounting it read-write waits for `fsck.oofs`. Bits 3-15 reserved |
 | `0x00C` | `u32` | `total_blocks` | blocks in the volume. At least enough for the structures below; the volume's length is `total_blocks` × *B*, at most 2^32 − 1 blocks |
 | `0x010` | `u32` | `free_blocks` | blocks whose bitmap bit is 0. Kept by the driver; `fsck.oofs` recounts |
-| `0x014` | `u32` | `next_id` | the ID the next file or folder made gets: greater than every ID ever given on this volume, at least 16. IDs are never given twice ([open point 9](#open-in-version-0)) |
+| `0x014` | `u32` | `next_id` | the ID the next file or folder made gets: greater than every ID ever given on this volume, at least 16. IDs are never given twice ([point 9](#decided-at-f0)) |
 | `0x018` | `u32` | `change` | the volume's change counter ([change counters](#change-counters)) |
 | `0x01C` | `u32` | `file_count` | files on the volume |
 | `0x020` | `u32` | `folder_count` | folders on the volume, not counting the root |
@@ -79,12 +80,12 @@ volume's last 512 bytes.
 | `0x038` | `u32` | `bitmap_start` | the [bitmap](#the-allocation-bitmap)'s first block |
 | `0x03C` | `u32` | `bitmap_blocks` | its length in blocks: exactly ⌈`total_blocks` / (8*B*)⌉ |
 | `0x040` | `u32` | `log_start` | the [intent log](#the-intent-log)'s first block |
-| `0x044` | `u32` | `log_blocks` | its length in blocks; may be 0 in version 0 ***(proposed: [open point 6](#open-in-version-0))*** |
+| `0x044` | `u32` | `log_blocks` | its length in blocks: 32 nodes' worth by default, at least 16 nodes' worth; 0 only on tiny test volumes ([point 6](#decided-at-f0)) |
 | `0x048` | `u32` | `extents_length` | the [extents overflow tree](#the-extents-overflow-tree)'s length in bytes |
 | `0x04C` | 8 × 8 | `extents_extents` | its extents: 8 of the [extent](#extents-and-streams) form, 64 bytes. All it has: this tree never overflows into itself |
 | `0x08C` | `u32` | `catalog_length` | the [catalog](#the-catalog)'s length in bytes |
 | `0x090` | 8 × 8 | `catalog_extents` | its first 8 extents, 64 bytes; more in the extents tree under ID 2 |
-| `0x0D0` | `u8` | `name_length` | the volume name's length, 1-63 ***(proposed: [open point 7](#open-in-version-0))*** |
+| `0x0D0` | `u8` | `name_length` | the volume name's length, 1-63, and at most 63 bytes once written as UTF-8 ([point 7](#decided-at-f0)) |
 | `0x0D1` | `u8[63]` | `name` | the volume name as typed, Latin-1 under [order.md](order.md)'s rules, not folded; bytes past `name_length` 0 |
 | `0x110` | 236 | | reserved |
 | `0x1FC` | `u32` | `crc` | CRC-32 of bytes `0x000`-`0x1FB` (the reflected polynomial `0xEDB88320`, start `0xFFFFFFFF`, final XOR `0xFFFFFFFF`: zlib's `crc32`) |
@@ -123,7 +124,7 @@ IDs are `u32`. Files and folders get theirs from `next_id`; the system's are fix
 ## Extents and streams
 
 A **stream** is a run of bytes kept in blocks: a file's data, a file's or folder's attribute stream, a B-tree. Its
-length is a `u32` count of bytes, so a stream is at most 2^32 − 1 bytes ***(proposed: [open point 3](#open-in-version-0))***.
+length is a `u32` count of bytes, so a stream is at most 2^32 − 1 bytes ([point 3](#decided-at-f0)): a larger write or truncate fails (`EFBIG` to Linux).
 
 An **extent** is 8 bytes:
 
@@ -171,7 +172,7 @@ neighbour, so 0 in a link means none.
 | 8 | `u8` | `kind` | 1 header, 2 index, 3 leaf, 4 map; 0 and 5-255 invalid |
 | 9 | `u8` | `height` | a leaf 1; an index node one more than its children's; header and map nodes 0 |
 | 10 | `u16` | `count` | the number of records in the node |
-| 12 | `u32` | | reserved (kept for a node check, [open point 12](#open-in-version-0)) |
+| 12 | `u32` | | reserved (kept for a node check, decided at F6: [point 12](#decided-at-f0)) |
 | 16 | ... | records | packed one after another from byte 16, in key order |
 | ... | ... | free space | |
 | *N* − 2(`count` + 1) | `u16` × (`count` + 1) | offsets | from the node's end backwards |
@@ -245,10 +246,15 @@ One tree holds every file's and folder's record and thread. Its leaf records are
 |---|---|---|---|
 | 0 | `u32` | `parent` | the parent folder's ID; for a thread, the ID the thread is for |
 | 4 | `u8` | `name_length` | *n*: 1-255 for a file or folder (0 for the root folder), 0 for a thread |
-| 5 | `u8[n]` | `name` | the name's places, a byte a character ([order.md](order.md)): every byte < 133 |
+| 5 | `u8[n]` | `name` | the name's places, a byte a character ([order.md](order.md)): every byte < 131 |
 | 5 + *n* | 0 or 1 | pad | a 0 byte when *n* is even |
 
 The key's stored size, *K*, is 5 + *n* rounded up to even: 6 to 260.
+
+**A name** follows [order.md](order.md): 1-255 Latin-1 characters and at most 255 bytes as UTF-8; none of the 69
+excluded codes (the control characters `$00`-`$1F` and `$7F`-`$9F`, `/`, `:`, the no-break space `$A0` and the soft
+hyphen `$AD`: `EILSEQ` to Linux); not `.` or `..` (`EINVAL`); and not one that differs only in case from a name
+already in the folder (`EEXIST`). The volume name follows the same rules, at most 63 characters.
 
 **Comparing two keys:** `parent` as a `u32` number first; then the names byte by byte, unsigned; where one name is
 the start of the other, the shorter first. So a folder's thread, (ID, empty), comes just before its entries, (ID,
@@ -267,10 +273,10 @@ After the key, 100 bytes of fixed fields, then the case map. The first 72 bytes 
 | 12 | `char[4]` | `creator` | |
 | 16 | `u32` | `created` | [dates](#dates) |
 | 20 | `u32` | `modified` | the data's last change (for a folder: its entries') |
-| 24 | `u32` | `accessed` | the last read ***(proposed: [open point 1](#open-in-version-0))*** |
+| 24 | `u32` | `accessed` | the last read, under the `relatime` rule ([dates](#dates)) |
 | 28 | `u32` | `attr_length` | the [attribute stream](#the-attribute-stream)'s length in bytes; 0 none |
 | 32 | 8 | `attr_extent` | its first extent; the rest under (`id`, stream 1) in the extents tree |
-| 40 | 32 | `finder` | Finder info: the GUI's, opaque to the driver, which only keeps it ***(proposed size: [open point 8](#open-in-version-0))*** |
+| 40 | 32 | `finder` | Finder info: the GUI's, opaque to the driver, which only keeps it ([point 8](#decided-at-f0)) |
 | **File** | | | |
 | 72 | `u32` | `data_length` | the data's length in bytes |
 | 76 | 3 × 8 | `data_extents` | its first 3 extents; the rest under (`id`, stream 0) |
@@ -351,8 +357,9 @@ comment, a preview. Its bytes:
 
 Tags are unique in a stream and the items are in ascending order of their tags' bytes; the stream ends exactly
 after the last item's pad (`attr_length` = 8 + Σ(8 + *L* rounded up to even)). An empty stream is no stream:
-`attr_length` 0, not 8. FUSE shows each item as the extended attribute `user.oofs.a.TAG`. The tags OOFS assigns
-(***proposed:*** `ICON` a custom icon, `CMNT` a comment, `PREV` a preview) and their contents are F5's.
+`attr_length` 0, not 8. FUSE shows each item as the extended attribute `user.oofs.a.TAG`. Tags with an upper-case first
+letter are OOFS's to assign (`ICON` a custom icon, `CMNT` a comment, `PREV` a preview), others the applications'
+([point 16](#decided-at-f0)); the items' contents are F5's.
 
 ## Dates
 
@@ -368,18 +375,30 @@ A date is a `u32` in FAT's packed form:
 | 4-0 | second ÷ 2 | 0-29 |
 
 Comparing two dates as `u32`s orders them in time. 0 is no date (its month is 0). A date is the machine's local
-time, as FAT's is; the FUSE driver converts with the host's time zone ***(proposed: [open point 13](#open-in-version-0))***.
+time, as FAT's is; the FUSE driver converts with the host's time zone ([point 13](#decided-at-f0)).
 An odd second is rounded down.
 
-***Proposed (open point 1): the access date*** is written only when it is older than the modification date or more
-than a day old (Linux's `relatime`), so that reading a folder's files doesn't write the catalog for each.
+**The access date** is written only when it is older than the modification date or more
+than a day old (Linux's `relatime`), so that reading a folder's files doesn't write the catalog for each; a
+`noatime` mount never writes it ([point 1](#decided-at-f0)).
 
 ## Types and creators
 
-`char[4]` each: four bytes, compared as a `u32` for equality only. All four 0 means none. Version 0 doesn't
-restrict the bytes; the types OOFS assigns (`TEXT`, say) are printable ASCII, padded with spaces, and the table
-from extensions (`.COM`, `.TXT`, `.SID`, ...) to types is F5's. A folder's type and creator are 0 unless it is a
-bundle, whose creator is its application's.
+`char[4]` each: four bytes, compared as a `u32` for equality only. Four 0 bytes or four spaces mean none; a driver
+writes 0s. The driver keeps any four bytes as they are.
+
+***Proposed ([open point 17](#open-in-version-0)):*** who assigns the codes is [registry.md](registry.md)'s rule. A
+code that holds an upper-case letter is assigned only by the registry, [`registry.txt`](registry.txt); a code with
+none (all lower case, `mydb`) is free for private use and never registered. A code is printable ASCII, with no
+leading space, padded with spaces at its end (`ZIP `). The registry's extension table gives a type (`.COM` to
+`OCOM`, `.TXT` to `TEXT`, `.SID` to `SIDF`, ...) only to a file that arrives without one, else `BINA`.
+
+A document opens with its creator, else its type's owner (the application whose manifest declares the type), else
+an application whose manifest lists it under `OPENWITH`. A type's class ([open point 18](#open-in-version-0)) is
+the desktop database's, never the catalog record's.
+
+A folder's type and creator are none unless it is a bundle: an application bundle is `APPL` with its application's
+creator, a document bundle its document's type and creator.
 
 ## Flags
 
@@ -411,7 +430,7 @@ past 2^32 − 1 to 0 is harmless.
 `log_blocks` blocks from `log_start`, reserved for crash safety (F6). In version 0 its contents are undefined, a
 driver neither reads nor writes it, and `mkfs.oofs` zeroes it. Its format, and whether it is used at all, are F6's,
 answered by the power-cut harness; the reservation is here so that a volume made now has room for it.
-***Proposed size: [open point 6](#open-in-version-0).***
+Its size: 32 nodes by default, at least 16 ([point 6](#decided-at-f0)).
 
 ## A new volume
 
@@ -452,7 +471,7 @@ about 140. From the layout above, with the record's 2-byte offset counted in the
 
 The largest, 392, is the design's "about 400". The typical one is **124, not about 140**: the design counted a fixed
 32-byte case map, and this layout keeps only the bytes the name needs (2 for 16 characters). With a fixed case map
-it would be 154 ([open point 10](#open-in-version-0)).
+it would be 154 ([point 10](#decided-at-f0)).
 
 A node holds *N* − 18 bytes of records and their offsets (16 of descriptor, 2 for the free-space offset):
 
@@ -478,56 +497,60 @@ rule to write when it is frozen.
 The tables in [order.md](order.md) are part of the format: a change to them changes every key, so it is a new
 version.
 
+## Decided at F0
+
+The points this spec raised, each decided by the owner on 2026-12-03 as recommended ("as recommended"). The spec
+above states each as a rule.
+
+1. **Access dates.** `accessed` is kept and written only when it is older than `modified` or more than a day old
+   (Linux's `relatime`), with a `noatime` mount option. It costs a catalog write at most once a day a file, and
+   `find -atime` and the GUI's "last opened" keep something to show.
+2. **The names `.` and `..`** are refused (`EINVAL` to Linux, which never asks for them anyway): every path parser
+   on OODOS and Linux gives them their meaning first, so a file with either name could never be opened by path.
+3. **4 GiB files.** A stream's length is a `u32`, so a file is at most 2^32 − 1 bytes, and the FUSE driver
+   answers a larger write or truncate with `EFBIG`. A 64-bit length would cost 4 bytes a record and 32-bit
+   arithmetic's simplicity everywhere, for sizes the OO-1 and OO-2 never see.
+4. **Extents in the record: 3 for the data, 1 for the attribute stream,** the design's 100 fixed bytes. A file
+   written in one go is one extent; 3 covers a file that grew twice; an attribute stream is small.
+5. **The thread record's form:** one kind for files and folders (with `target_kind`), holding the parent and the
+   folded name but no case map, keyed (ID, empty name).
+6. **The intent log's reserved size: 32 nodes** (128 KiB at 4 KiB nodes) by default and at least 16, made by
+   `mkfs.oofs` and unused until F6. A split at depth 4 in both trees, logged as whole nodes, is about 16 nodes; 32
+   leaves room for a rename's two folders. 0 is allowed in version 0 only for tiny test volumes.
+7. **The volume name:** 1-63 characters and at most 63 UTF-8 bytes, Latin-1, under the file names' rules, kept as
+   typed in the header and nowhere else (the root's key has an empty name).
+8. **Finder info: 32 bytes,** opaque to the driver. It holds an icon position, a folder's window place and size,
+   a view and a label, with room; the design's open question on whether icon positions live here stays open, and
+   this size suits either answer.
+9. **IDs are never reused.** When `next_id` would pass `0xFFFFFFFF`, making a file fails (`ENOSPC`); `fsck.oofs`
+   may offer an offline renumbering. Reuse would break the promise that an alias's ID means one file.
+10. **The case map's size** is ⌈*n* / 8⌉ rounded to even, at the record's end, not a fixed 32 bytes: a typical
+    record is 124 bytes rather than 154, about 22 rather than 18 a 4 KiB leaf at 70%.
+11. **The parent ID is kept once,** in the key, not again in the record's data. The design lists the parent among
+    the record's fields; it is there, as the key's first four bytes.
+12. **Checksums.** The volume header has a CRC-32 in version 0; node checks are decided at F6, with the power-cut
+    harness's evidence, in the 4 bytes each node keeps for one.
+13. **Dates are local time,** as FAT keeps them and as the machine's clock is set; the FUSE driver converts with
+    the host's zone (`vfat`'s default).
+14. **The order's choices** ([order.md](order.md)): `æ` after `å`, `ø` after `ö`, `ð` after `d`, `ß` after `s`, `þ`
+    after `z`; `ª`, `º` and `µ` with the signs; superscript digits after their digits. **And the no-break space
+    (`$A0`) and the soft hyphen (`$AD`) are refused in names,** as look-alikes ("refuse both"): 69 excluded codes,
+    131 that a key can hold.
+15. **The tree's depth limit is 16;** F2's balance rules have to meet it, which any rule keeping three records in
+    a non-root index node does.
+16. **Attribute stream tags:** unique, sorted, four printable bytes; tags with an upper-case first letter are
+    OOFS's to assign (`ICON`, `CMNT`, `PREV`), others the applications'. The items' contents are F5's.
+
 ## Open in version 0
 
-For the owner. Each has a recommendation; the spec above follows it, marked ***proposed***, until the owner
-answers.
+***Proposed,*** for the owner:
 
-1. **Access dates** *(raised by the coordinator)*. Keep `accessed`, written only when it is older than `modified`
-   or more than a day old (Linux's `relatime`), or drop it. **Recommend: keep it, with `relatime`,** and a
-   `noatime` mount option. It costs a catalog write at most once a day a file, and the field is 4 bytes already
-   paid for; dropping it frees them, but `find -atime` and the GUI's "last opened" then have nothing.
-2. **The names `.` and `..`** *(raised by the coordinator)*. **Recommend: refused** (`EINVAL` to Linux, which never
-   asks for them anyway), because every path parser on OODOS and Linux gives them their meaning first, so a file
-   with either name could never be opened by path.
-3. **4 GiB files** *(raised by the coordinator)*. A stream's length is a `u32`, so a file is at most
-   2^32 − 1 bytes, and the FUSE driver answers a larger write or truncate with `EFBIG`. **Recommend: as stated.**
-   The OO-1 and OO-2 have nothing near it; a 64-bit length would cost 4 bytes a record and 32-bit arithmetic's
-   simplicity everywhere.
-4. **Extents in the record: 3 for the data, 1 for the attribute stream.** That gives the design's 100 fixed
-   bytes. **Recommend: as stated.** A file written in one go is one extent; 3 covers a file that grew twice; an
-   attribute stream is small. More slots cost 8 bytes a record each.
-5. **The thread record's form:** one kind for files and folders (with `target_kind`), holding the parent and the
-   folded name but no case map, keyed (ID, empty name). **Recommend: as stated.** HFS-style separate thread kinds
-   add nothing the `target_kind` field doesn't.
-6. **The intent log's reserved size.** **Recommend: 32 nodes** (128 KiB at 4 KiB nodes), at least 16, made by
-   `mkfs.oofs` and unused until F6. A split at depth 4 in both trees, logged as whole nodes, is about 16 nodes;
-   32 leaves room for a rename's two folders. 0 should be allowed in version 0 only for tiny test volumes.
-7. **The volume name:** 1-63 characters, Latin-1, under the file names' rules (no control characters, `/` or `:`),
-   kept as typed in the header and nowhere else (the root's key has an empty name). **Recommend: as stated,** with
-   at most 63 UTF-8 bytes too, so Linux shows it whole as a label.
-8. **Finder info's size: 32 bytes,** opaque. **Recommend: 32.** It holds an icon position (4), a window's place and
-   size for a folder (8), a view and label (2-4), with room; the design's open question on whether icon positions
-   live here stays open, and this size suits either answer.
-9. **IDs after 2^32.** **Recommend: never reused.** When `next_id` would pass `0xFFFFFFFF`, making a file fails
-   (`ENOSPC`); `fsck.oofs` could offer an offline renumbering. Four billion creations is far past a card's life,
-   and reuse would break the promise that an alias's ID means one file.
-10. **The case map's size:** ⌈*n* / 8⌉ rounded to even at the record's end, or a fixed 32 bytes. **Recommend:
-    variable, as stated.** Every field stays at a fixed offset (the map is last), and a typical record is 124 bytes
-    rather than 154: about 22 rather than 18 a 4 KiB leaf at 70%.
-11. **The parent ID kept once,** in the key, not again in the record's data. **Recommend: as stated.** The design
-    lists the parent among the record's fields; it is there, as the key's first four bytes.
-12. **Checksums.** The volume header has a CRC-32 in version 0, so a torn header write is caught and the alternate
-    used. Nodes have 4 reserved bytes and no check. **Recommend: decide node checks at F6,** with the power-cut
-    harness's evidence; the bytes are kept for one.
-13. **Local time or UTC.** **Recommend: local time,** as FAT keeps it and as the machine's clock is set; the FUSE
-    driver converts with the host's zone (`vfat`'s default). UTC would need the OO-2 to know its zone.
-14. **The order's choices** ([order.md](order.md)): `æ` after `å`, `ø` after `ö`, `ð` after `d`, `ß` after `s`, `þ`
-    after `z`; `ª`, `º` and `µ` with the signs; superscript digits after their digits; the no-break space and soft
-    hyphen allowed in names. **Recommend: as stated.** Whether to refuse the no-break space and the soft hyphen
-    (invisible, so two names can look alike) is the owner's: the decided exclusions don't name them.
-15. **The tree's depth limit, 16.** **Recommend: as stated;** F2's balance rules have to meet it, which any rule
-    keeping three records in an index node does.
-16. **Attribute stream tags.** Unique, sorted, four printable bytes; ***proposed*** `ICON`, `CMNT`, `PREV`.
-    **Recommend: tags with an upper-case first letter are OOFS's to assign, others the applications',** settled
-    at F5.
+17. **The registry and its rule** ([registry.md](registry.md)): a type, creator or class code holding an
+    upper-case letter is assigned only by the registry ([`registry.txt`](registry.txt), a seed that grows by
+    additions only); an all-lower-case code is free for private use and never registered; printable ASCII, no
+    leading space, padded with spaces at the end; four spaces or four 0 bytes mean none. The extension table there
+    gives a type only to a file that arrives without one. **Recommend: as stated.**
+18. **The class table** ([registry.md, "The class table"](registry.md#the-class-table)): each type has exactly one
+    class (`TEXT`, `IMAG`, `SOND`, `MOVI`, `ARCH`, `EXEC`, `DOCU`, `DATA`), so that a manifest's `OPENWITH` can name
+    a class and the Finder can draw a generic icon by class. It lives in the desktop database, never in the catalog
+    record. **Recommend: as stated, settled at F5 with the manifest.**

@@ -1,0 +1,73 @@
+# OOFS's registry of types, creators, classes and extensions: a SEED, PROPOSED (format version 0).
+# The rules are spec/registry.md's. It grows by additions only: an entry, once made, keeps its code and meaning.
+# Checked by tools/check_registry.py.
+#
+# One entry a line; '#' starts a comment. Fields are separated by spaces. A code is always written in single
+# quotes, so that its trailing spaces show: 'ZIP '.
+#
+#   class    'CODE'                description
+#   type     'CODE'  'CLASS'       description
+#   creator  'CODE'                description
+#   ext      NAME    'TYPE'        (NAME: the extension, upper case, without its dot)
+
+# --- Classes: what kind of thing a type is (proposed; settled at F5 with the manifest) -----------------------
+
+class    'TEXT'           plain text: any text editor can open it
+class    'IMAG'           a still picture
+class    'SOND'           sound: sampled audio and music for the sound card alike
+class    'MOVI'           moving pictures, with or without sound
+class    'ARCH'           files packed into one: opened by unpacking
+class    'EXEC'           code the system runs: an application or a program
+class    'DOCU'           an application's own document, meaningful mainly to it
+class    'DATA'           bytes of no known form
+
+# --- Types ----------------------------------------------------------------------------------------------------
+
+type     'TEXT'  'TEXT'   plain text, Latin-1
+type     'APPL'  'EXEC'   an application bundle (the bundle folder's own type)
+type     'X816'  'EXEC'   a native 65C816 executable for OODOS 2.x (a bundle's .816 file)
+type     'OCOM'  'EXEC'   an OODOS 1.x .COM program, run in the 1.x box
+type     'OPRL'  'EXEC'   an OODOS 1.x .PRL program, run in the 1.x box
+type     'BASC'  'DOCU'   a GW-BASIC program, as GW-BASIC saves it
+type     'SIDF'  'SOND'   a SID tune (PSID or RSID)
+type     'MODF'  'SOND'   a tracker module
+type     'PLST'  'DOCU'   an OO-Amp playlist
+type     'WAVF'  'SOND'   sampled audio, WAV
+type     'MP3F'  'SOND'   compressed audio, MP3
+type     'JPEG'  'IMAG'   a JPEG picture
+type     'PNGf'  'IMAG'   a PNG picture
+type     'ZIP '  'ARCH'   a ZIP archive
+type     'OSGL'  'ARCH'   an OO-Single file: a native file packed for transfer
+type     'BINA'  'DATA'   data of no known type: what an arriving file gets when nothing else fits
+
+# --- Creators -------------------------------------------------------------------------------------------------
+
+creator  'OODS'           OODOS: the system, its shell, its Finder and its tools
+creator  'OAMP'           OO-Amp
+creator  'GWBA'           GW-BASIC
+creator  'STAX'           One Off Stax
+
+# --- Extensions: the type an arriving file gets, when it comes without one -------------------------------------
+
+ext      TXT     'TEXT'
+ext      MD      'TEXT'
+ext      ASM     'TEXT'
+ext      S       'TEXT'
+ext      INC     'TEXT'
+ext      C       'TEXT'
+ext      H       'TEXT'
+ext      COM     'OCOM'
+ext      PRL     'OPRL'
+ext      816     'X816'
+ext      BAS     'BASC'
+ext      SID     'SIDF'
+ext      MOD     'MODF'
+ext      PLS     'PLST'
+ext      WAV     'WAVF'
+ext      MP3     'MP3F'
+ext      JPG     'JPEG'
+ext      JPEG    'JPEG'
+ext      PNG     'PNGf'
+ext      ZIP     'ZIP '
+ext      OOS     'OSGL'
+ext      BIN     'BINA'
