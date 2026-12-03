@@ -589,6 +589,17 @@ static void test_flags(void)
 
 /* ---- fsck ---- */
 
+/* The device's bytes of id's record's fields (after its key); the node must be contiguous on the device. */
+static uint8_t *raw_fields(struct oofs *v, struct oofs_ramdev *r, uint32_t id)
+{
+    uint8_t *rec, *d;
+    uint32_t lba, run;
+
+    if (oofs_cat_find(v, id, &rec, &d) || oofs_node_lba(v, &v->cat, v->path[0].node, 0, &lba, &run))
+        DIE();
+    return r->data + (size_t)lba * 512 + (size_t)(d - v->node);
+}
+
 /* The device's bytes of id's attribute stream, from its first block (its first extent's). */
 static uint8_t *raw_attr(struct oofs *v, struct oofs_ramdev *r, uint32_t id)
 {
@@ -690,6 +701,20 @@ static void test_fsck(void)
     CHECK_EQ(fixed, 1);
     CHECK_EQ(ent(&v, f).flags, 0);
     CHECK_EQ(get(&v, f, "IC0N", back, 10), 1);
+    CHECK_EQ(fsck(&v), 0);
+    /* flags that can't be: a reserved bit, BUNDLE on a file; -y clears them and keeps the rest */
+    oofs_unmount(&v);
+    CHECK_EQ(oofs_mount(&v, 0), 0);
+    oofs_put16le(raw_fields(&v, &r, a) + 2, OOFS_FL_HIDDEN | 0x0100);
+    oofs_put16le(raw_fields(&v, &r, b) + 2, OOFS_FL_BUNDLE | OOFS_FL_LOCKED);
+    oofs_put16le(raw_fields(&v, &r, 1) + 2, 0x8000 | OOFS_FL_BUNDLE);   /* the root: a folder, BUNDLE allowed */
+    oofs_unmount(&v);
+    CHECK_EQ(check(&v, 0, 0, 0), 3);
+    CHECK_EQ(check(&v, OOFS_CHK_REPAIR, &fixed, 0), 0);
+    CHECK_EQ(fixed, 3);
+    CHECK_EQ(ent(&v, a).flags, OOFS_FL_HIDDEN);
+    CHECK_EQ(ent(&v, b).flags, OOFS_FL_LOCKED);
+    CHECK_EQ(ent(&v, 1).flags, OOFS_FL_BUNDLE);
     CHECK_EQ(fsck(&v), 0);
     /* an empty stream (a header and no item) is no stream: dropped */
     oofs_unmount(&v);

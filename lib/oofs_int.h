@@ -172,6 +172,7 @@ struct oofs_chk {
     uint32_t max_id, files, folders;
     uint32_t claimed;               /* overflow records on a stream's chain */
     uint32_t entries_bad;           /* folders' entries found wrong, with repair asked: mended after the walk */
+    uint32_t flags_bad;             /* records' flags that can't be, with repair asked: mended by oofs_chk_attrs */
     uint8_t  cat_walked;            /* the catalog was walked to its end */
 };
 void oofs_chk_fixed(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b);
@@ -185,7 +186,8 @@ void oofs_chk_stream(struct oofs_chk *c, uint32_t id, uint8_t fork, const struct
 int oofs_chk_overflow(struct oofs_chk *c, uint8_t trusted);
 /* Every record's attribute stream against the format's rules, and CUSTOM_ICON against its ICON item (attr.c):
  * errors reported, or with repair mended: a wrong count set, a stream that breaks a rule dropped (its blocks and
- * overflow records left for the passes after), CUSTOM_ICON cleared. Run on a volume otherwise sound. */
+ * overflow records left for the passes after), CUSTOM_ICON cleared, and the flags the walk noted (a reserved bit,
+ * BUNDLE on a file) cleared. Run on a volume otherwise sound. */
 int oofs_chk_attrs(struct oofs_chk *c);
 /* Each folder's entries counted again and set (repair, after a walk found some wrong). */
 int oofs_chk_mend_entries(struct oofs_chk *c);

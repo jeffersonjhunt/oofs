@@ -286,6 +286,8 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
             return err;
     } else {
         info(&c, "the attribute streams' items are checked once the rest is sound", 0, 0);
+        if (c.k.flags_bad)
+            error(&c, "%lu records' flags can't be; left, with the volume's other errors", c.k.flags_bad, 0);
     }
     trusted = !r->used_alternate && r->errors == fix_alt;
     err = oofs_chk_overflow(&c.k, trusted);

@@ -364,6 +364,14 @@ int oofs_chk_attrs(struct oofs_chk *c)
                 continue;
             id = oofs_get32le(d + 4);
             flags = oofs_get16le(d + 2);
+            if (c->repair && ((flags & ~OOFS_FL_KNOWN)
+                              || (oofs_get16le(d) == OOFS_KIND_FILE && (flags & OOFS_FL_BUNDLE)))) {
+                /* the walk noted them: a reserved bit, BUNDLE on a file */
+                flags &= oofs_get16le(d) == OOFS_KIND_FILE ? OOFS_FL_KNOWN & ~OOFS_FL_BUNDLE : OOFS_FL_KNOWN;
+                oofs_put16le(d + 2, flags);
+                dirty = 1;
+                oofs_chk_fixed(c, "the record for %lu: flags that can't be cleared (now %lu)", id, flags);
+            }
             err = chk_one(v, id, d, &s, &a);
             if (err == 1) {
                 if (c->repair) {

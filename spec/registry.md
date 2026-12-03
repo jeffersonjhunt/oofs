@@ -32,10 +32,16 @@ assigns codes; `oofs settype` and the FUSE driver's `user.oofs.type` warn on a c
    settype`, `setfattr`).
 2. **By extension, when it arrives without one:** a file copied in from Linux, a PC or a CP/M volume, with no type,
    gets the type of its extension from the registry's `ext` entries, matched without regard to case. Its creator
-   stays none.
+   stays none, unless the extension's entry names one. The extension is what follows the name's last `.`, when
+   that isn't its first character (`.profile` has none): 1-8 ASCII letters and digits.
 3. **Otherwise** `BINA`, data of no known type.
 
-An extension never changes a file's type after it has one: renaming `NOTES.TXT` to `NOTES.DOC` keeps `TEXT`.
+***Proposed at F5*** ([format.md, point 42](format.md#open-in-version-0)): a rename that changes the extension gives
+the new extension's type only while the file's type and creator are still the ones its old name's extension gave
+(`BINA` and none, for a name without one): a file saved through a temporary name (`x.tmp`, renamed to `x.txt`) gets
+`TEXT`, as it would have arriving under its own name. A type or creator anyone set is never changed by a rename:
+renaming a file given `mydb` to `NOTES.TXT` keeps `mydb`. (`NOTES.TXT` renamed `NOTES.DOC` becomes `BINA`, since
+`DOC` has no entry.) The library's helpers do it (`oofs_type_arrived`, `oofs_type_renamed`); `oofs-fuse` calls them.
 
 ## Folders and bundles
 
@@ -100,4 +106,7 @@ desktop database, built from the registry; it is never in the catalog record, wh
 code is four printable ASCII characters with no leading or inner space and holds an upper-case letter; no code is
 registered twice within its kind; every type has exactly one class, and that class is registered; every class,
 type and creator has a description; and every extension is 1-8 upper-case letters or digits, given once, mapping
-to a registered type.
+to a registered type, and to a registered creator where its entry names one. Without a file named, it also checks
+this page against `registry.txt` (the seed's classes, its type table with each type's class, its creators and
+extensions, and the class table: each class once) and that `include/oofs_registry.h`, the extension table the
+library takes, is what `python3 -I tools/check_registry.py --write` writes from `registry.txt`.

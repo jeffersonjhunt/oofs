@@ -388,8 +388,9 @@ struct oofs_file {
 };
 /* A file's data: OOFS_ENOENT if no such ID, OOFS_EISDIR for a folder. */
 int oofs_open(struct oofs *v, uint32_t id, struct oofs_file *f);
-/* A stream of a file or folder: the data (a file's only) or the attribute stream, whose bytes are kept as written
- * (their items are F5's). */
+/* A stream of a file or folder: the data (a file's only) or the attribute stream, raw: its bytes are kept as
+ * written, unchecked (fsck's tools and tests use it). The items go through oofs_attr_* below, which keep the
+ * format's rules. */
 int oofs_open_fork(struct oofs *v, uint32_t id, uint8_t fork, struct oofs_file *f);
 /* Read up to len bytes at off into buf: *got the bytes read, 0 at or past the end. The access date follows the
  * relatime rule on a read-write mount without OOFS_MOUNT_NOATIME. */

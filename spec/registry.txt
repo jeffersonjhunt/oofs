@@ -8,7 +8,9 @@
 #   class    'CODE'                description
 #   type     'CODE'  'CLASS'       description
 #   creator  'CODE'                description
-#   ext      NAME    'TYPE'        (NAME: the extension, upper case, without its dot)
+#   ext      NAME    'TYPE' ['CREATOR']   (NAME: the extension, upper case, without its dot; a creator if any)
+#
+# After a change, write the library's table again: python3 -I tools/check_registry.py --write
 
 # --- Classes: what kind of thing a type is (proposed; settled at F5 with the manifest) -----------------------
 
