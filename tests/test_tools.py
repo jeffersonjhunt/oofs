@@ -20,6 +20,7 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "tests", "golden", "v0-1m.oofs.gz")
+GOLDEN_CAT = os.path.join(ROOT, "tests", "golden", "v0-cat-1m.oofs.gz")
 
 failures = []
 count = 0
@@ -37,6 +38,7 @@ class Tools:
     def __init__(self, bindir, tmp):
         self.mkfs_bin = os.path.join(bindir, "mkfs.oofs")
         self.fsck_bin = os.path.join(bindir, "fsck.oofs")
+        self.golden_bin = os.path.join(bindir, "golden")
         self.tmp = tmp
 
     def mkfs(self, path, *args):
@@ -375,6 +377,146 @@ def test_golden(t):
           "golden: extents tree header record")
 
 
+# ---- the catalog, by the spec alone ----
+
+def spec_table(name):
+    with open(os.path.join(ROOT, "spec", name), "rb") as f:
+        return f.read()
+
+
+def u16(b, o):
+    return struct.unpack_from("<H", b, o)[0]
+
+
+class Catalog:
+    """A catalog read from an image by spec/format.md: its nodes through the header's extents, every leaf record
+    from first_leaf along the next links, and the index heights checked on the way down from the root."""
+
+    def __init__(self, path):
+        self.h = h = header(path)
+        self.B, self.N = 1 << h[6], 1 << h[7]
+        data = b""
+        for i in range(8):
+            start, count = struct.unpack_from("<II", h, 0x90 + 8 * i)
+            if count:
+                data += read_at(path, start * self.B, count * self.B)
+        self.data = data
+        check(len(data) == u32(h, 0x8C), "catalog: its extents hold its length")
+        hn = self.node(0)
+        (self.root, self.first, self.last, self.nrecords, self.nodes, self.free, nsize, maxkey, self.depth,
+         tree) = struct.unpack_from("<IIIIIIHHHB", hn, 16)
+        check(nsize == self.N and maxkey == 260 and tree == 1, "catalog: header record")
+
+    def node(self, k):
+        return self.data[k * self.N:(k + 1) * self.N]
+
+    def records(self, b):
+        n = u16(b, 10)
+        offs = [u16(b, self.N - 2 - 2 * i) for i in range(n + 1)]
+        return [b[offs[i]:offs[i + 1]] for i in range(n)]
+
+    def leaves(self):
+        k, prev, out = self.first, 0, []
+        while k:
+            b = self.node(k)
+            check(b[8] == 3 and b[9] == 1 and u32(b, 4) == prev, "catalog: leaf %d's kind, height, prev" % k)
+            out += self.records(b)
+            prev, k = k, u32(b, 0)
+        check(prev == self.last, "catalog: last_leaf")
+        return out
+
+    def index_check(self):
+        """Down from the root (one level of index here): each index record's key at most its child's least, which
+        is below the next record's key; each child one height lower. (spec/format.md, "In an index node")"""
+        level = [self.root]
+        for height in range(self.depth, 0, -1):
+            nxt = []
+            for k in level:
+                b = self.node(k)
+                check(b[9] == height and b[8] == (3 if height == 1 else 2), "catalog: node %d's height" % k)
+                if height > 1:
+                    recs = self.records(b)
+                    for i, r in enumerate(recs):
+                        child = u32(r, len(r) - 4)
+                        first = key_of(self.records(self.node(child))[0])[0]
+                        check(key_of(r)[0] <= first, "catalog: index key <= child %d's least" % child)
+                        if i + 1 < len(recs):
+                            check(first < key_of(recs[i + 1])[0], "catalog: child %d's least < the next key" % child)
+                        nxt.append(child)
+            level = nxt
+
+
+def key_of(r):
+    n = r[4]
+    return (u32(r, 0), bytes(r[5:5 + n])), (5 + n + 1) & ~1
+
+
+def typed_name(places, cmap, order, fold):
+    out = bytearray()
+    for i, p in enumerate(places):
+        c = next(c for c in range(256) if fold[c] == c and order[c] == p)
+        if cmap[i // 8] >> (i % 8) & 1:
+            c = next(u for u in range(256) if u != c and fold[u] == c)
+        out.append(c)
+    return bytes(out)
+
+
+def test_golden_catalog(t):
+    """The committed catalog image (made by tests/golden.c): fsck clean, the same bytes made again, and its catalog
+    decoded by the spec alone: keys rising, every record's thread and every thread's record, each folder's entries,
+    the volume's counts and next_id, the names as typed and each folder's listing in dictionary order."""
+    p = t.path("golden-cat.img")
+    with gzip.open(GOLDEN_CAT, "rb") as src, open(p, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    expect(t, p, 0, "the catalog golden image", "-n")
+    q = t.path("golden-cat-again.img")
+    r = subprocess.run([t.golden_bin, q], capture_output=True, text=True)
+    check(r.returncode == 0 and sha(q) == sha(p), "tests/golden.c makes the catalog golden image's bytes again")
+    order, fold = spec_table("order.bin"), spec_table("fold.bin")
+    c = Catalog(p)
+    check(c.depth == 2 and c.nodes > 2, "catalog golden: the tree grew and is two deep")
+    c.index_check()
+    recs = c.leaves()
+    check(len(recs) == c.nrecords, "catalog golden: records")
+    keys = [key_of(r)[0] for r in recs]
+    check(all(keys[i] < keys[i + 1] for i in range(len(keys) - 1)), "catalog golden: keys rising")
+    entries, threads = {}, {}
+    for r in recs:
+        (parent, places), K = key_of(r)
+        kind = u16(r, K)
+        if kind == 3:
+            n = r[K + 8]
+            threads[parent] = (u16(r, K + 2), u32(r, K + 4), bytes(r[K + 9:K + 9 + n]))
+            check(len(r) == 6 + ((9 + n + 1) & ~1) and places == b"", "catalog golden: a thread's form")
+        else:
+            n = len(places)
+            cmap = r[K + 100:]
+            check(len(cmap) == ((n + 7) // 8 + 1) & ~1, "catalog golden: a case map's size")
+            ident = u32(r, K + 4)
+            entries[ident] = dict(kind=kind, parent=parent, places=places,
+                                  name=typed_name(places, cmap, order, fold),
+                                  count=u32(r, K + 72), change=u32(r, K + 76))
+    check(sorted(threads) == sorted(entries), "catalog golden: a thread for each record, a record for each")
+    for ident, e in entries.items():
+        check(threads.get(ident) == (e["kind"], e["parent"], e["places"]), "catalog golden: thread %d" % ident)
+        if e["kind"] == 1:
+            check(e["count"] == sum(1 for f in entries.values() if f["parent"] == ident and f is not e),
+                  "catalog golden: folder %d's entries" % ident)
+    h = c.h
+    files = sum(1 for e in entries.values() if e["kind"] == 2)
+    folders = sum(1 for e in entries.values() if e["kind"] == 1) - 1
+    check(u32(h, 0x1C) == files == 18 and u32(h, 0x20) == folders == 4, "catalog golden: file and folder counts")
+    check(u32(h, 0x14) == 39 and max(entries) == 38, "catalog golden: next_id past every ID")
+    listing = {}
+    for ident, e in sorted(entries.items(), key=lambda x: (x[1]["parent"], x[1]["places"])):
+        listing.setdefault(e["parent"], []).append(e["name"])
+    check(listing.get(16) == [b"Apple", "Été".encode("latin-1"), b"Letter.txt", b"Old"],
+          "catalog golden: Documents in dictionary order, names as typed")
+    check(listing.get(17) == ["Straße".encode("latin-1"), b"Zebra Game"], "catalog golden: Games, as moved")
+    check(listing.get(1) == [b"Documents", b"Games", b"Music", b"README"], "catalog golden: the root")
+    check(24 in entries and entries[24]["count"] == 0 and 25 not in entries, "catalog golden: the removed file")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True, help="the build directory holding mkfs.oofs and fsck.oofs")
@@ -385,6 +527,7 @@ def main():
         test_mkfs_refuses(t)
         test_damage(t)
         test_golden(t)
+        test_golden_catalog(t)
     print(f"test_tools ({args.bin}): {count} checks, {len(failures)} failed")
     return 1 if failures else 0
 
