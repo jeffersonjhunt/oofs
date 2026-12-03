@@ -17,6 +17,9 @@
  * in the record or the header and the rest in the extents overflow tree), files (lib/file.c: open by ID, read,
  * write, truncate; delete with data in oofs_remove), and fsck's checks of every stream, every overflow record and
  * the bitmap as exactly what is owned (lib/own.c).
+ *
+ * F4 adds: oofs_set, a record's flags, dates, type, creator and Finder info changed in place (lib/catalog.c), for
+ * the FUSE driver's setattr (fuse/).
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -47,6 +50,15 @@
 /* A record's streams */
 #define OOFS_FORK_DATA      0       /* a file's data */
 #define OOFS_FORK_ATTR      1       /* a file's or folder's attribute stream */
+
+/* A record's flags (spec/format.md, "Flags") */
+#define OOFS_FL_LOCKED      0x0001u
+#define OOFS_FL_HIDDEN      0x0002u
+#define OOFS_FL_SYSTEM      0x0004u
+#define OOFS_FL_BUNDLE      0x0008u     /* a folder's only */
+#define OOFS_FL_CUSTOM_ICON 0x0010u
+#define OOFS_FL_ARCHIVED    0x0020u
+#define OOFS_FL_KNOWN       0x003Fu
 
 /* volume_flags */
 #define OOFS_VF_CLEAN       0x0001u
@@ -342,6 +354,19 @@ int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
  * itself. A change of case alone is a rename. */
 int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,
                 uint32_t new_parent, const uint8_t *new_name, uint16_t new_len);
+/* Change a record's metadata in place: the fields which names (OOFS_SET_*) taken from e, the rest kept. Flags:
+ * OOFS_EINVAL for a reserved bit or BUNDLE on a file; dates: OOFS_ERANGE unless 0 or valid. A change to anything
+ * but the access date moves the parent folder's change counter and the volume's (format.md, "Change counters");
+ * a value already there changes nothing. The library doesn't refuse a LOCKED record's change here or elsewhere:
+ * the driver above says what LOCKED forbids (format.md, point 38). */
+#define OOFS_SET_FLAGS      0x01
+#define OOFS_SET_CREATED    0x02
+#define OOFS_SET_MODIFIED   0x04
+#define OOFS_SET_ACCESSED   0x08
+#define OOFS_SET_TYPE       0x10
+#define OOFS_SET_CREATOR    0x20
+#define OOFS_SET_FINDER     0x40
+int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e);
 /* A folder's entries in name order: after 0 gives the first, after the last one given the next (e and after may
  * be the same). OOFS_ENOENT past the last. */
 int oofs_readdir(struct oofs *v, uint32_t folder, const struct oofs_entry *after, struct oofs_entry *e);

@@ -15,6 +15,9 @@ struct oofs_filedev {
 /* Open path (read-write unless rdonly). 0, or -1 with errno set (EFBIG past 2 TiB). */
 int  oofs_filedev_open(struct oofs_filedev *f, const char *path, int rdonly);
 void oofs_filedev_close(struct oofs_filedev *f);
+/* Lock it (flock) for the tool's use, without waiting: exclusive for a writer (oofs-fuse read-write, mkfs.oofs,
+ * fsck.oofs -y), shared for a reader. 0, or -1 with errno EWOULDBLOCK while another holds it (a mount). */
+int  oofs_filedev_lock(struct oofs_filedev *f, int exclusive);
 
 /* RAM: a buffer of sectors, with counters and a failure switch for tests. */
 struct oofs_ramdev {

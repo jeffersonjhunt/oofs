@@ -2,7 +2,8 @@
  * to the overflow tree, a second overflow record, truncating to 0 and back, a full volume in the middle of a write
  * leaving a consistent file and OOFS_ENOSPC, a file of exactly 4 GiB - 1 (on a sparse device), the extents tree's
  * 8 extents as all it has, the access date's relatime rule, the attribute stream's storage, delete with data, the
- * change counters, and fsck against damaged streams and overflow records, with what -y repairs. */
+ * change counters, and fsck against damaged streams and overflow records, with what -y repairs. F4 adds oofs_set,
+ * a record's metadata changed in place. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -613,6 +614,88 @@ static void test_attr(void)
     oofs_ramdev_free(&r);
 }
 
+/* ---- oofs_set: a record's metadata (F4, for setattr) ---- */
+
+static void test_set(void)
+{
+    struct oofs_ramdev r;
+    struct oofs v;
+    struct oofs_entry e, d;
+    struct oofs_tm t = { 2001, 2, 3, 4, 5, 7 };
+    uint32_t dir, id, when, vchange, dchange;
+
+    make(&r, &v, 8192, 9, 11);
+    dir = mkfile(&v, 1, "D", OOFS_KIND_FOLDER);
+    id = mkfile(&v, dir, "F", OOFS_KIND_FILE);
+    oofs_date_pack(&t, &when);                              /* 04:05:06: the odd second rounded down */
+    oofs_get(&v, id, &e);
+    oofs_get(&v, dir, &d);
+    vchange = v.hdr.change;
+    dchange = d.change;
+
+    /* the access date alone moves no counter */
+    e.accessed = when;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_ACCESSED, &e), 0);
+    oofs_get(&v, dir, &d);
+    CHECK_EQ(d.change, dchange);
+    CHECK_EQ(v.hdr.change, vchange);
+    oofs_get(&v, id, &e);
+    CHECK_EQ(e.accessed, when);
+
+    /* flags and the modification date: the parent's counter and the volume's */
+    e.flags = OOFS_FL_LOCKED | OOFS_FL_HIDDEN;
+    e.modified = when;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS | OOFS_SET_MODIFIED, &e), 0);
+    oofs_get(&v, dir, &d);
+    CHECK_EQ(d.change, dchange + 1);
+    CHECK_EQ(v.hdr.change, vchange + 1);
+    oofs_get(&v, id, &e);
+    CHECK_EQ(e.flags, OOFS_FL_LOCKED | OOFS_FL_HIDDEN);
+    CHECK_EQ(e.modified, when);
+
+    /* the same values again: nothing changes */
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS | OOFS_SET_MODIFIED | OOFS_SET_ACCESSED, &e), 0);
+    oofs_get(&v, dir, &d);
+    CHECK_EQ(d.change, dchange + 1);
+
+    /* type, creator, Finder info, the creation date; fields not named are kept */
+    memcpy(e.type, "TEXT", 4);
+    memcpy(e.creator, "oofs", 4);
+    memset(e.finder, 0x5A, 32);
+    e.created = when;
+    e.modified = 0;                                         /* not named: kept */
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_TYPE | OOFS_SET_CREATOR | OOFS_SET_FINDER | OOFS_SET_CREATED, &e), 0);
+    oofs_get(&v, id, &e);
+    CHECK(!memcmp(e.type, "TEXT", 4) && !memcmp(e.creator, "oofs", 4) && e.finder[31] == 0x5A);
+    CHECK_EQ(e.created, when);
+    CHECK_EQ(e.modified, when);
+
+    /* refusals */
+    e.flags = 0x0040;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS, &e), OOFS_EINVAL);           /* a reserved bit */
+    e.flags = OOFS_FL_BUNDLE;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS, &e), OOFS_EINVAL);           /* BUNDLE on a file */
+    d.flags = OOFS_FL_BUNDLE;
+    CHECK_EQ(oofs_set(&v, dir, OOFS_SET_FLAGS, &d), 0);                    /* on a folder */
+    e.modified = 0x00200000UL;                                              /* month 0, day 0: no date */
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_MODIFIED, &e), OOFS_ERANGE);
+    CHECK_EQ(oofs_set(&v, 999, OOFS_SET_FLAGS, &e), OOFS_ENOENT);
+    /* the root has no parent to bump */
+    oofs_get(&v, 1, &d);
+    d.modified = when;
+    CHECK_EQ(oofs_set(&v, 1, OOFS_SET_MODIFIED, &d), 0);
+    oofs_get(&v, 1, &d);
+    CHECK_EQ(d.modified, when);
+    CHECK_EQ(fsck(&v), 0);
+    if (v.mounted)
+        oofs_unmount(&v);
+    CHECK_EQ(oofs_mount(&v, OOFS_MOUNT_RDONLY), 0);
+    e.flags = 0;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS, &e), OOFS_EROFS);
+    oofs_unmount(&v);
+    oofs_ramdev_free(&r);
+}
+
 /* ---- fsck against damaged streams ---- */
 
 /* The bytes on the device of id's record's fields (after its key). */
@@ -759,6 +842,7 @@ int main(void)
     test_full();
     test_atime();
     test_attr();
+    test_set();
     test_fsck();
     test_4g();
     printf("files: %d checks, %d failed\n", checks, failures);

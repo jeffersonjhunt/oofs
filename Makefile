@@ -1,15 +1,17 @@
-# OOFS: liboofs, the host block devices, mkfs.oofs, fsck.oofs and the unit tests.
+# OOFS: liboofs, the host block devices, mkfs.oofs, fsck.oofs, oofs-fuse and the unit tests.
 #
 #   make            both builds: build/rel (-Os, the sizes) and build/san (address and undefined sanitizers)
 #   make test       the unit tests and the tool tests, on both builds
 #   make size       the library's object sizes (-Os)
+#   make fuse       oofs-fuse, both builds: needs libfuse 3 (pkg-config fuse3); tools/fuse-check.sh builds it in
+#                   a container
 #   make clean
 #
 # A plain Makefile: a C library, two tools and a test binary need nothing CMake adds.
 
 CC      ?= cc
 WARN    := -std=c99 -Wall -Wextra -Werror -pedantic
-INC     := -Iinclude -Ihost -Ilib
+INC     := -Iinclude -Ihost -Ilib -Ifuse
 VARIANT ?= rel
 
 ifeq ($(VARIANT),san)
@@ -27,11 +29,15 @@ LIB_SRC  := $(wildcard lib/*.c)
 HOST_SRC := $(wildcard host/*.c)
 LIB_OBJ  := $(LIB_SRC:%.c=$(B)/%.o)
 HOST_OBJ := $(HOST_SRC:%.c=$(B)/%.o)
-HDRS     := $(wildcard include/*.h host/*.h lib/*.h)
+HDRS     := $(wildcard include/*.h host/*.h lib/*.h fuse/*.h)
 TESTS    := unit btree files model fuzz golden
-BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%)
+BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%) $(B)/fmap
 
-.PHONY: all bins test size clean
+# oofs-fuse's libfuse 3, only for make fuse (-isystem: its headers aren't -pedantic clean)
+FUSE_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags fuse3))
+FUSE_LIBS   = $(shell pkg-config --libs fuse3)
+
+.PHONY: all bins test size clean fuse fusebin
 all:
 	$(MAKE) --no-print-directory VARIANT=rel bins
 	$(MAKE) --no-print-directory VARIANT=san bins
@@ -64,6 +70,23 @@ $(B)/fsck.oofs: $(B)/cmd/fsck.o $(B)/libhost.a $(B)/liboofs.a
 $(TESTS:%=$(B)/%): $(B)/%: $(B)/tests/%.o $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
 
+# fuse/fmap.c (names, errors, dates and modes between Linux and the volume) needs no libfuse: tested here.
+$(B)/fmap: $(B)/tests/fmap.o $(B)/fuse/fmap.o $(B)/libhost.a $(B)/liboofs.a
+	$(CC) $(LDOPT) $^ -o $@
+
+fuse:
+	$(MAKE) --no-print-directory VARIANT=rel fusebin
+	$(MAKE) --no-print-directory VARIANT=san fusebin
+
+fusebin: $(B)/oofs-fuse
+
+$(B)/fuse/oofs_fuse.o: fuse/oofs_fuse.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(WARN) $(OPT) $(INC) $(FUSE_CFLAGS) -c $< -o $@
+
+$(B)/oofs-fuse: $(B)/fuse/oofs_fuse.o $(B)/fuse/fmap.o $(B)/libhost.a $(B)/liboofs.a
+	$(CC) $(LDOPT) $^ $(FUSE_LIBS) -o $@
+
 test: all
 	build/rel/unit
 	build/san/unit
@@ -71,6 +94,8 @@ test: all
 	build/san/btree
 	build/rel/files
 	build/san/files
+	build/rel/fmap
+	build/san/fmap
 	build/san/model -r 2 -n 3000
 	build/san/fuzz -i 3000
 	python3 -I tests/test_tools.py --bin build/rel

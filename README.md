@@ -33,8 +33,10 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
-| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), and the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`) |
-| [`tools/check.sh`](tools/check.sh) | the repository's one gate |
+| [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
+| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
+| [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
+| [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx and real workloads; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
 ```sh
 python3 -I tools/gen_order.py      # regenerate the tables
@@ -52,6 +54,7 @@ A plain `Makefile` (a C library, two tools and a test binary need nothing CMake 
 ```sh
 tools/check.sh      # the gate: both builds, every test, the tables and registry, the object sizes (seconds)
 tools/check.sh --long   # and the model test at length and 10 minutes of fuzzing
+tools/fuse-check.sh     # oofs-fuse's tests, in Docker (minutes): see "Mounting on Linux"
 make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
 make test           # the unit and tool tests on both builds
 make size           # the library's object sizes
@@ -90,6 +93,117 @@ writes `checked` (points 23-24, 30-31, 35). A block owned twice, or a stream tha
 reported and left. `fsck.oofs` gives the library a map of a bit a block, so that it marks owners in one pass; the
 library alone uses its second node buffer, a window of blocks a pass.
 
+## Mounting on Linux
+
+```sh
+build/rel/mkfs.oofs -s 1G -L Work work.oofs
+build/rel/oofs-fuse work.oofs ~/mnt/work                  # mounted: use it with any program
+build/rel/oofs-fuse -o uid=1000,gid=1000,umask=022,noatime work.oofs ~/mnt/work
+fusermount3 -u ~/mnt/work                                  # unmount: CLEAN is set as the driver exits
+build/rel/fsck.oofs work.oofs
+```
+
+`make fuse` builds `oofs-fuse` (both builds, like the rest) where libfuse 3's headers are installed
+(`pkg-config fuse3`); without them, use [the Docker route](#the-docker-route). It runs in the background until
+unmounted; `-f` keeps it in the foreground and `-d` adds libfuse's trace.
+
+**The options,** after `-o`, as vfat's where they share a name:
+
+| Option | What |
+|---|---|
+| `uid=N`, `gid=N` | the owner and group every file and folder shows (the volume keeps none): by default the user mounting |
+| `umask=OOO` | the permission bits taken from 0777 for every file and folder (octal): by default the process's umask. Files show the execute bits too, as vfat's do, so that a program built or unpacked on the volume runs |
+| `noatime` | never write an access date (otherwise the library's `relatime` rule: [format.md](spec/format.md), point 1) |
+| `ro` | read-only: nothing on the image changes, the access dates included |
+| `-s` | one thread: always so, whether given or not, since the library is single-threaded |
+
+The image is locked (`flock`) while mounted, exclusively for a read-write mount and shared for a read-only one: a
+second read-write mount, `mkfs.oofs` and `fsck.oofs` refuse it ("in use"). A volume not unmounted cleanly is
+mounted anyway (read-write too, unless DAMAGED or LOCKED) with its free count taken again from the bitmap, as the
+library does, and the driver says so; `fsck.oofs` checks the rest. Until F6 the bitmap's cached sector and the
+header are written at `fsync` and at unmount, so a driver killed with writes not yet synced leaves bitmap bits for
+`fsck.oofs -y` to set; the catalog and the data are written as each call makes them.
+
+**The mapping** (oodos's design record, "The libfuse 3 mapping"):
+
+- A file's ID is its inode number, the root folder's 1; the driver keeps no table of inodes, and every call finds
+  the record again by its ID. A folder's link count is always 2 (the volume doesn't count subfolders), a file's 1.
+- Owner, group and mode are the mount's. The LOCKED flag shows as the write bits clear: `chmod a-w` sets it,
+  `chmod u+w` (any write bit) clears it, and every other bit of a chmod is ignored, as vfat's quiet option does; a
+  file or folder made with no write bit is made LOCKED. The kernel checks permissions (`default_permissions`), so
+  root may still write a locked file ([format.md](spec/format.md), point 38). `chown` to the mount's own owner and
+  group succeeds and changes nothing; to any other it is `EPERM`.
+- Dates are the volume's, local time through the host's zone, at two-second steps: a time set by `touch` or
+  `utimensat` is rounded down to an even second, and clamped to 1980-01-01 00:00:00 to 2107-12-31 23:59:58. The
+  change time is the modification date; a date of 0 (none) shows as 1970-01-01. `rsync` wants
+  `--modify-window=1`. The creation date is F5's (`user.oofs.crtime`).
+- Names are UTF-8 to Linux and Latin-1 on the volume, turned at this boundary. A folder lists `.`, `..` and its
+  entries in OOFS's dictionary order; names are case-insensitive and keep their case. **A change of case alone**
+  (`mv readme README`) never reaches the driver: the kernel finds both names are one inode and does nothing, as on
+  vfat; rename through another name (`mv readme x && mv x README`).
+- A plain rename over a file replaces it, and over an empty folder too, as POSIX asks; a folder into itself is
+  `EINVAL`. A file unlinked or replaced while it is open stays readable and writable until its last close, in a
+  hidden folder at the root ([format.md](spec/format.md), point 39), which the driver empties at every mount and
+  unmount and which no listing shows.
+- `read`, `write` and `truncate` go straight to the library; a write that fills the volume returns what it wrote
+  (a short write) and the next gets `ENOSPC`; a write or truncate past 4 GiB − 1 is `EFBIG`. There are no holes:
+  a write past the end writes the zeros before it. `fsync` (of a file or a folder) is the image's `fsync`, with the
+  bitmap and header written first; `flush` does nothing, every write being on the image already. The kernel's page
+  cache stands in for a sector cache (`keep_cache`, no writeback cache).
+- `statfs` gives the volume's blocks and free blocks, 255 for a name's length, and as many more files as there
+  are free blocks or IDs left, whichever is fewer.
+- Extended attributes are F5's (`user.oofs.*`): until then `getxattr`, `setxattr`, `listxattr` and `removexattr`
+  answer `ENOTSUP`.
+
+**What a volume refuses,** with the error a Linux program expects:
+
+| What | errno |
+|---|---|
+| a hard link, a symbolic link | `EPERM` |
+| a device file, a FIFO, a socket | `EPERM` |
+| a name with a character outside Latin-1, a control character, `:`, the no-break space or the soft hyphen, or bytes that aren't UTF-8 | `EILSEQ` |
+| a name over 255 UTF-8 bytes (so over 255 characters) | `ENAMETOOLONG` |
+| a name differing only by case from one already in the folder (`O_EXCL`, `mkdir`) | `EEXIST` |
+| `.` and `..` as names (the kernel never sends them) | `EINVAL` |
+| `RENAME_EXCHANGE` | `EINVAL` |
+| `.oofs-orphans` at the root, the driver's own | `EPERM` (and `ENOENT` to a lookup) |
+| a volume that breaks the format's rules | `EUCLEAN` ("structure needs cleaning": `fsck.oofs`) |
+
+### The Docker route
+
+`tools/fuse-check.sh` runs `oofs-fuse`'s tests where neither FUSE nor libfuse 3 needs installing: in a Docker
+container given `/dev/fuse` and `CAP_SYS_ADMIN`, the least FUSE needs (no `--privileged`, no other capability, no
+AppArmor or seccomp change), with no network, removed when it exits. Its image is
+[`tools/docker/Dockerfile`](tools/docker/Dockerfile): Debian 13 pinned by digest, with build-essential,
+libfuse3-dev, fuse3, pkg-config and Python 3 from Debian's archive, and pjdfstest, fsx (from xfstests) and cc65's
+source fetched from their public repositories at pinned commits when the image is built. The working tree goes in
+on standard input as a tar (with a git bundle of `HEAD`), not by a bind mount, so the container writes nothing
+here.
+
+```sh
+tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads
+tools/fuse-check.sh --long           # fsx at a million operations a run
+tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads
+```
+
+- **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read
+  through the kernel, appends, overwrites, gaps and truncates, readdir's order with `.` and `..`, a 600-entry folder
+  emptied while it is read, renames and replacements, every refusal above with its errno, the mapping's owner, mode,
+  locked flag, dates and statfs, a file unlinked while open, a second mount and `fsck.oofs` refused while mounted,
+  `ro` and `noatime`, and the daemon killed (after an `fsync`: the next mount recounts and unmounts clean; before
+  one: `fsck.oofs -y` repairs the bitmap). Each volume ends `fsck.oofs` clean.
+- **pjdfstest**, run as root on a volume mounted `umask=022`, against
+  [`tests/pjdfstest-expected.txt`](tests/pjdfstest-expected.txt): every failure listed with its reason (the
+  mount's owner and modes, no links, no special files, two-second dates, folders' link count, no holes); an
+  unlisted failure, or a listed one that passes, fails the run.
+- **fsx** (xfstests'): random reads, writes, truncates and mapped reads and writes against a copy in memory, on
+  files up to 1 MiB and up to 4 MiB (16 MiB with `--long`), through the page cache with flushes and with
+  `O_DIRECT` past it; 20,000 operations a run, a million with `--long`. The operations the driver doesn't have
+  (fallocate, hole punching and the rest) are left out.
+- **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
+  volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;
+  cc65 built on the volume and compiling a program. Each ends with an unmount and `fsck.oofs` clean.
+
 ## The plan
 
 The design's stages, each ending with its tests and a clean `fsck.oofs`. Until the format is frozen as version 1,
@@ -101,7 +215,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F1** | the library's base: the block devices (a file, RAM), the volume header and its copy, the bitmap, `mkfs.oofs`, and `fsck.oofs` for those (built) |
 | **F2** | the catalog: the B-tree (insert, delete, split, merge), threads, lookup by path and by ID; the model test and the fuzzer start (built) |
 | **F3** | files: extents in the record and the overflow tree; read, write, truncate, delete (built) |
-| F4 | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux |
+| **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | F5 | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes |
 | F6 | crash safety: the power-cut harness, ordered writes, and the intent log if the harness shows it is needed |
 | F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |

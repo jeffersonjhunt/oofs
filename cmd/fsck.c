@@ -66,6 +66,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "fsck.oofs: %s: %s\n", path, strerror(errno));
         return FSCK_OPERATION;
     }
+    if (oofs_filedev_lock(&f, yes)) {
+        fprintf(stderr, "fsck.oofs: %s: in use (mounted by oofs-fuse?)\n", path);
+        oofs_filedev_close(&f);
+        return FSCK_OPERATION;
+    }
     oofs_init(&v, &f.dev, oofs_hostclock, NULL, node, OOFS_NODE_MAX);
     /* the ownership map: a bit for each block the device could hold, so that fsck marks owners in one pass (at
      * most 64 MiB of it: a larger volume takes a pass for each 512 Mi blocks) */
