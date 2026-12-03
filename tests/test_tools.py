@@ -264,7 +264,8 @@ def test_damage(t):
     check(u32(header(p), 0x10) == good, "-y set free_blocks from the bitmap")
     expect(t, p, 0, "after repairing free_blocks", "-n")
 
-    # Bitmap bits: a reserved area's block freed, a free block marked, a bit past the end. Not repaired in F1.
+    # Bitmap bits: a reserved area's block freed, a free block marked, a bit past the end. An error named with
+    # -n; from F3, -y sets each right (the volume otherwise sound), and it is clean after (point 35).
     h = header(base)
     bm = u32(h, 0x38) << h[6]
     cat = u32(h, 0x90)
@@ -276,9 +277,11 @@ def test_damage(t):
         byte = bytearray(read_at(p, bm + blk // 8, 1))
         byte[0] ^= 1 << (blk % 8)
         write_at(p, bm + blk // 8, bytes(byte))
-        expect(t, p, 4, what, "-n")
-        r = expect(t, p, 4, what, "-y")
-        check("error:" in r.stdout and "block" in r.stdout, f"{what}: named")
+        r = expect(t, p, 4, what, "-n")
+        check("error:" in r.stdout and ("block" in r.stdout or "bits past" in r.stdout), f"{what}: named")
+        r = expect(t, p, 1, what, "-y")
+        check("fixed:" in r.stdout, f"{what}: repaired")
+        expect(t, p, 0, f"after -y ({what})", "-n")
 
     # The flags: an error without -y; -y, finding the whole volume consistent, sets CLEAN, clears DAMAGED and
     # writes checked (point 24).

@@ -231,6 +231,22 @@ static int record_get(struct oofs *v, uint32_t id, struct oofs_entry *e)
     return e ? decode(r, len, e) : OOFS_OK;
 }
 
+int oofs_cat_find(struct oofs *v, uint32_t id, uint8_t **rec, uint8_t **data)
+{
+    uint16_t kind, len;
+    int err = thread_get(v, id, &kind);
+
+    if (!err)
+        err = record_get(v, id, 0);
+    if (err)
+        return err;
+    *rec = oofs_nd_rec(v->node, OOFS_NSIZE(v), v->path[0].idx);
+    len = oofs_nd_len(v->node, OOFS_NSIZE(v), v->path[0].idx);
+    *data = *rec + key_size((*rec)[4]);
+    (void)len;
+    return oofs_get16le(*data + R_KIND) == kind ? OOFS_OK : OOFS_ECORRUPT;
+}
+
 int oofs_lookup(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, struct oofs_entry *e)
 {
     int err = mounted(v);
@@ -332,7 +348,7 @@ int oofs_readdir(struct oofs *v, uint32_t folder, const struct oofs_entry *after
 
 /* ---- Changing ---- */
 
-/* Folder id's record: entries += delta, change up by one, modified now. */
+/* Folder id's record: entries += delta, change up by one, and modified now unless now is ~0. */
 static int folder_touch(struct oofs *v, uint32_t id, int delta, uint32_t now)
 {
     uint8_t *r, *d;
@@ -355,8 +371,14 @@ static int folder_touch(struct oofs *v, uint32_t id, int delta, uint32_t now)
         return OOFS_ECORRUPT;
     oofs_put32le(d + R_ENTRIES, entries + (uint32_t)(int32_t)delta);
     oofs_put32le(d + R_CHANGE, oofs_get32le(d + R_CHANGE) + 1);
-    oofs_put32le(d + R_MODIFIED, now);
+    if (now != 0xFFFFFFFFUL)
+        oofs_put32le(d + R_MODIFIED, now);
     return oofs_node_write(v, &v->cat, v->path[0].node, v->node);
+}
+
+int oofs_cat_bump(struct oofs *v, uint32_t id)
+{
+    return folder_touch(v, id, 0, 0xFFFFFFFFUL);
 }
 
 /* The volume changed. */
@@ -456,9 +478,7 @@ int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
     id = oofs_get32le(d + R_ID);
     if (kind == OOFS_KIND_FOLDER && oofs_get32le(d + R_ENTRIES))
         return OOFS_ENOTEMPTY;
-    /* F2's files are empty: freeing a stream's blocks is F3's */
-    if (oofs_get32le(d + R_ATTRLEN) || (kind == OOFS_KIND_FILE && oofs_get32le(d + R_DATALEN)))
-        return OOFS_EINVAL;
+    memcpy(v->crec, d, R_FIXED);            /* its streams, freed once it is gone */
     now = oofs_now(v);
     err = oofs_bt_delete(v, &v->cat, v->key);
     if (err)
@@ -476,7 +496,7 @@ int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
     else
         v->hdr.folder_count--;
     volume_touch(v, now);
-    return OOFS_OK;
+    return oofs_free_streams(v, id, kind, v->crec);
 }
 
 int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,

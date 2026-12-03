@@ -531,27 +531,62 @@ static void test_grow(void)
     CHECK_EQ(oofs_hdr_read(&v, 32767, &alt), 0);                               /* the alternate knows */
     CHECK_EQ(alt.catalog_length, v.hdr.catalog_length);
     CHECK_EQ(fsck(&v), 0);
-    /* a block taken after the catalog's end each time: each growth a new extent, until the header's 8 are used */
+    /* a block taken after the catalog's end each time: each growth a new extent; past the header's 8, the
+     * catalog's extents go in the extents tree under ID 2 (F3; point 26 said ENOSPC until then) */
     taken = 0;
-    for (i = 40; i < 4000; i++) {
-        for (k = 0; k < 8 && v.hdr.catalog_extents[k].count; k++)
-            ;
-        end = v.hdr.catalog_extents[k - 1].start + v.hdr.catalog_extents[k - 1].count;
+    for (i = 40; i < 6000; i++) {
+        struct oofs_stream st;
+        uint32_t blk, run;
+        st.id = OOFS_ID_CATALOG;
+        st.fork = 0;
+        st.nslots = 8;
+        st.slot = v.hdr.catalog_extents;
+        st.blocks = v.hdr.catalog_length >> 10;
+        if (oofs_stream_map(&v, &st, st.blocks - 1, &blk, &run))
+            break;
+        end = blk + 1;
         if (oofs_bm_get(&v, end, &used) == 0 && !used && oofs_bm_mark(&v, end, 1) == 0)
             taken++;
         if (oofs_create(&v, 1, name, mkname(name, i, 200), OOFS_KIND_FILE, 0))
             break;
+        if (v.ext.records >= 2)
+            break;
     }
-    CHECK(i < 4000);
+    CHECK(i < 6000);
     CHECK(v.hdr.catalog_extents[7].count != 0);
-    CHECK_EQ(oofs_create(&v, 1, name, mkname(name, i, 200), OOFS_KIND_FILE, 0), OOFS_ENOSPC);
-    /* the taken blocks given back; the catalog is sound after the refusal */
+    CHECK_EQ(v.ext.records, 2);                         /* two overflow records: the catalog's 9th to 24th */
+    {
+        uint32_t covered = 0, rpos;
+        struct oofs_extent x[8];
+        for (k = 0; k < 8; k++)
+            covered += v.hdr.catalog_extents[k].count;
+        CHECK(v.hdr.catalog_length >> 10 > covered);
+        CHECK_EQ(oofs_ext_floor(&v, OOFS_ID_CATALOG, 0, covered, &rpos, x), 0);
+        CHECK_EQ(rpos, covered);                        /* the first starts where the header's end */
+    }
+    for (j = 0; j < i; j++) {                           /* every entry found again, through every extent */
+        uint16_t n = mkname(name, j, 200);
+        CHECK_EQ(oofs_lookup(&v, 1, name, n, 0), 0);
+    }
+    /* the taken blocks given back */
     for (k = 0; k < v.hdr.total_blocks - 1 && taken; k++) {
+        uint32_t m, sum = 0;
         if (k < v.hdr.catalog_extents[0].start || oofs_bm_get(&v, k, &used) || !used)
             continue;
-        for (held = 0, j = 0; j < 8; j++)
-            if (k >= v.hdr.catalog_extents[j].start
-                && k < v.hdr.catalog_extents[j].start + v.hdr.catalog_extents[j].count)
+        for (held = 0, m = 0; m < (v.hdr.catalog_length >> 10); m += sum) {
+            struct oofs_stream st;
+            uint32_t blk, run;
+            st.id = OOFS_ID_CATALOG; st.fork = 0; st.nslots = 8; st.slot = v.hdr.catalog_extents;
+            st.blocks = v.hdr.catalog_length >> 10;
+            if (oofs_stream_map(&v, &st, m, &blk, &run))
+                break;
+            if (k >= blk && k < blk + run)
+                held = 1;
+            sum = run;
+        }
+        for (j = 0; j < 8; j++)
+            if (k >= v.hdr.extents_extents[j].start
+                && k < v.hdr.extents_extents[j].start + v.hdr.extents_extents[j].count)
                 held = 1;
         if (!held && oofs_bm_free(&v, k, 1) == 0)
             taken--;
@@ -657,7 +692,7 @@ static void test_fsck(void)
     DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 0] = 5);           /* its kind */
     DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 3] = 0x80);        /* a reserved flag */
     DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 21] = 0xFF);       /* a date that isn't one */
-    DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 72] = 1);          /* a stream (F3's) */
+    DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 72] = 1);          /* a length without blocks */
     DAMAGE(raw_rec(&v, &r, 1, "Gamma")[10 + 100] = 0x80);      /* a case bit past the name */
     DAMAGE(raw_rec(&v, &r, 1, "Gamma")[5] = 0x49);             /* a key out of order */
     DAMAGE(raw_node(&v, &r, 0)[16 + 12] = 9);                  /* the header record's records */

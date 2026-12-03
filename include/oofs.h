@@ -1,4 +1,4 @@
-/* oofs.h: liboofs, the OOFS driver's library. Stages F1 (the base) and F2 (the catalog).
+/* oofs.h: liboofs, the OOFS driver's library. Stages F1 (the base), F2 (the catalog) and F3 (files).
  *
  * The rules (README.md, "Rules for the C"): C99 with no floating point, variable-length arrays or recursion; no
  * malloc (the caller gives a context holding the buffers); on-disk bytes only through the accessors; a small
@@ -12,6 +12,11 @@
  * F2 adds: the B-tree nodes and the trees (lib/node.c, lib/btree.c, internal: lib/oofs_int.h), the catalog's
  * records and threads with lookup by name, by ID and by path, create, remove, rename and move, readdir and the
  * counters (lib/catalog.c), and fsck's walk of both trees and the catalog (lib/walk.c).
+ *
+ * F3 adds: streams (lib/stream.c: a file's data and attribute streams and the catalog itself, their first extents
+ * in the record or the header and the rest in the extents overflow tree), files (lib/file.c: open by ID, read,
+ * write, truncate; delete with data in oofs_remove), and fsck's checks of every stream, every overflow record and
+ * the bitmap as exactly what is owned (lib/own.c).
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -36,6 +41,12 @@
 #define OOFS_NODE_BUFS      2       /* node buffers the context needs (oofs_init) */
 #define OOFS_REC_MAX        392     /* the largest record: a catalog leaf record with a 255-character name */
 #define OOFS_KEY_MAX        260     /* the largest key, with its pad */
+#define OOFS_EXT_REC        74      /* an extents tree leaf record: its key and 8 extents */
+#define OOFS_LENGTH_MAX     0xFFFFFFFFUL    /* a stream's greatest length: 4 GiB - 1 (format.md, point 3) */
+
+/* A record's streams */
+#define OOFS_FORK_DATA      0       /* a file's data */
+#define OOFS_FORK_ATTR      1       /* a file's or folder's attribute stream */
 
 /* volume_flags */
 #define OOFS_VF_CLEAN       0x0001u
@@ -83,7 +94,9 @@ enum oofs_err {
     OOFS_ENOENT    = -12,  /* no such file or folder */
     OOFS_EEXIST    = -13,  /* the name is taken (in any case) */
     OOFS_ENOTEMPTY = -14,  /* the folder has entries */
-    OOFS_ENOTDIR   = -15   /* a file where a folder is needed */
+    OOFS_ENOTDIR   = -15,  /* a file where a folder is needed */
+    OOFS_EFBIG     = -16,  /* past a stream's 4 GiB - 1 */
+    OOFS_EISDIR    = -17   /* a folder where a file is needed */
 };
 const char *oofs_strerror(int err);
 
@@ -108,6 +121,7 @@ struct oofs_tm {
 int  oofs_date_pack(const struct oofs_tm *tm, uint32_t *date);    /* OOFS_ERANGE if a field is out of range */
 int  oofs_date_unpack(uint32_t date, struct oofs_tm *tm);         /* OOFS_ERANGE unless a valid date (0 is none) */
 int  oofs_date_valid(uint32_t date);                              /* 1 if a valid date, 0 if not (0 is not) */
+uint32_t oofs_date_secs(uint32_t date);   /* seconds since 1980-01-01 00:00:00; 0 for no date or an invalid one */
 
 /* ---- Names (spec/order.md): Latin-1, a byte a character ---- */
 /* 0 or OOFS_ENAME: 1 to max characters, at most max bytes as UTF-8, no excluded code, not "." or "..". */
@@ -198,6 +212,7 @@ struct oofs {
     uint8_t  hdr_dirty;
     uint8_t  was_unclean;           /* the volume wasn't CLEAN when mounted */
     uint32_t bm_hint;               /* where the next allocation's search starts */
+    uint8_t  mflags;                /* the mount's flags (OOFS_MOUNT_NOATIME) */
 
     /* F2: the trees, a walk's path, and the record and key buffers */
     struct oofs_tree cat, ext;
@@ -207,6 +222,23 @@ struct oofs {
     uint8_t  rec[OOFS_REC_MAX];     /* the B-tree's record in hand: the one inserted, or a separator going up */
     uint8_t  crec[OOFS_REC_MAX];    /* the catalog's: the record it builds */
     uint8_t  key[OOFS_KEY_MAX + 2]; /* a key searched for */
+
+    /* F3: streams. The extents tree is searched a sector at a time through xsec, so that finding a stream's
+     * overflow extents needs no node buffer (the catalog's own are found in the middle of a catalog change). */
+    uint8_t  xsec[OOFS_SECTOR];     /* a sector of the extents tree */
+    uint32_t xsec_lba;              /* its LBA; 0 none (any write over it forgets it) */
+    uint8_t  xrec[OOFS_EXT_REC];    /* an overflow record being built */
+    struct oofs_xcache {            /* the overflow record last found */
+        uint32_t id, pos, blocks;
+        uint8_t  fork, valid;
+        struct oofs_extent e[OOFS_HDR_EXTENTS];
+    } xc;
+    struct oofs_extent slots[3];    /* the extents in the record of the stream in hand */
+
+    /* fsck's ownership map (optional): a bit a block, marked from every owner and compared with the bitmap, a
+     * window of chk_map_size * 8 blocks at a time. Without one, fsck uses the second node buffer. */
+    uint8_t *chk_map;
+    uint32_t chk_map_size;
 };
 
 /* Fill ctx's caller fields and zero the rest. nodes is OOFS_NODE_BUFS buffers of node_size bytes, one after
@@ -261,7 +293,8 @@ uint16_t oofs_mkfs_default_log(uint32_t total_blocks, uint8_t block_shift, uint8
 int oofs_mkfs(struct oofs *v, const struct oofs_mkfs_opts *o);
 
 /* ---- Mount and unmount ---- */
-#define OOFS_MOUNT_RDONLY 0x01
+#define OOFS_MOUNT_RDONLY  0x01
+#define OOFS_MOUNT_NOATIME 0x02     /* never write a file's access date (format.md, "Dates") */
 /* Read the primary header and check it, and the trees' header nodes. Read-write: refused if LOCKED (OOFS_EROFS)
  * or DAMAGED (OOFS_EDAMAGED); clears CLEAN and writes the header. A volume that wasn't CLEAN gets its free count
  * recounted. */
@@ -302,7 +335,8 @@ int oofs_resolve(struct oofs *v, const uint8_t *path, uint16_t len, struct oofs_
  * any case, OOFS_ENOTDIR if parent is a file, OOFS_ENOSPC when IDs or space run out. */
 int oofs_create(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, uint16_t kind,
                 struct oofs_entry *e);
-/* Remove a file or an empty folder: OOFS_ENOTEMPTY if it has entries. */
+/* Remove a file or an empty folder: OOFS_ENOTEMPTY if it has entries. Its streams' blocks and overflow records
+ * are freed, after its record and thread are gone. */
 int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len);
 /* Rename and move: OOFS_EEXIST if the new name is another entry's, OOFS_EINVAL if a folder would go inside
  * itself. A change of case alone is a rename. */
@@ -312,8 +346,36 @@ int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
  * be the same). OOFS_ENOENT past the last. */
 int oofs_readdir(struct oofs *v, uint32_t folder, const struct oofs_entry *after, struct oofs_entry *e);
 
+/* ---- Files (spec/format.md, "Extents and streams") ----
+ *
+ * A file is opened by its ID into a handle the caller owns; nothing is allocated and there is nothing to close.
+ * Each call finds the record again by the ID, so handles never go stale: two handles to one file see each other's
+ * changes, and a rename or a move between calls changes nothing for them. Offsets are the caller's, 32-bit: a
+ * stream is at most 4 GiB - 1 bytes, and a write or truncate past that is OOFS_EFBIG. A stream has no holes: a
+ * write past the end, or a truncate that grows, fills the gap with zeros on the volume. */
+struct oofs_file {
+    uint32_t id;
+    uint32_t length;                /* the stream's length after the last call */
+    uint8_t  fork;                  /* OOFS_FORK_DATA, or OOFS_FORK_ATTR */
+};
+/* A file's data: OOFS_ENOENT if no such ID, OOFS_EISDIR for a folder. */
+int oofs_open(struct oofs *v, uint32_t id, struct oofs_file *f);
+/* A stream of a file or folder: the data (a file's only) or the attribute stream, whose bytes are kept as written
+ * (their items are F5's). */
+int oofs_open_fork(struct oofs *v, uint32_t id, uint8_t fork, struct oofs_file *f);
+/* Read up to len bytes at off into buf: *got the bytes read, 0 at or past the end. The access date follows the
+ * relatime rule on a read-write mount without OOFS_MOUNT_NOATIME. */
+int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint32_t len, uint32_t *got);
+/* Write len bytes from buf at off: *done the bytes written. A full volume writes what fits (whole blocks) and
+ * returns OOFS_ENOSPC, the file consistent at its new length. The modification date is set, ARCHIVED cleared,
+ * and the parent folder's and the volume's change counters go up. */
+int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *buf, uint32_t len, uint32_t *done);
+/* Set the length: shrinking frees blocks and overflow records, growing fills with zeros. OOFS_ENOSPC leaves the
+ * file as it was. */
+int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length);
+
 /* ---- Checking (fsck.oofs) ---- */
-#define OOFS_CHK_REPAIR 0x01          /* repair: the headers, the counts, CLEAN once the whole volume is checked */
+#define OOFS_CHK_REPAIR 0x01          /* repair what is safe (format.md, point 35); CLEAN once the volume is whole */
 
 enum oofs_chk_level { OOFS_CHK_INFO = 0, OOFS_CHK_ERROR = 1, OOFS_CHK_FIXED = 2 };
 /* Each finding: a level and a line of text, a printf format holding up to two %lu, for a and b. */

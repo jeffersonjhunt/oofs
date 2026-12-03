@@ -1,11 +1,12 @@
-/* check.c: what fsck.oofs checks: both headers, the trees (walk.c), the bitmap against the reserved areas and the
- * trees' extents, the free count, the volume's counts and next_id, CLEAN and DAMAGED.
+/* check.c: what fsck.oofs checks: both headers, the trees (walk.c), every stream and overflow record and the
+ * bitmap as exactly what is owned (own.c), the free count, the volume's counts and next_id, CLEAN and DAMAGED.
  *
  * What it repairs, when asked: the alternate header from a good primary; the free count, the file and folder
  * counts and next_id in the primary; the primary from a good alternate once the catalog has been read (point 23);
- * and, once the whole volume is checked and nothing is left wrong, CLEAN, DAMAGED and checked (point 24). At F2 the
- * whole volume is the headers, the bitmap, both trees and the catalog's records: a stream (a file's data, an
- * attribute stream, the extents tree's records) is F3's and, until then, an error. */
+ * and, when the trees and streams are otherwise sound, folders' entries, overflow records no stream owns, and the
+ * bitmap's bits (blocks nothing owns freed, owned blocks marked); and, once the whole volume is checked and nothing
+ * is left wrong, CLEAN, DAMAGED and checked (point 24). The whole volume, from F3, is all of it but the log and an
+ * attribute stream's items (point 35). */
 #include <string.h>
 #include "oofs_int.h"
 
@@ -31,12 +32,14 @@ void oofs_chk_error(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b)
 #define info(c, f, a, b)  oofs_chk_info(&(c)->k, f, a, b)
 #define error(c, f, a, b) oofs_chk_error(&(c)->k, f, a, b)
 
-static void fixed(struct chk *c, const char *fmt, uint32_t a, uint32_t b)
+void oofs_chk_fixed(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b)
 {
-    c->k.r->fixed++;
-    if (c->k.report)
-        c->k.report(c->k.user, OOFS_CHK_FIXED, fmt, a, b);
+    c->r->fixed++;
+    if (c->report)
+        c->report(c->user, OOFS_CHK_FIXED, fmt, a, b);
 }
+
+#define fixed(c, f, a, b) oofs_chk_fixed(&(c)->k, f, a, b)
 
 /* The bytes both copies must agree on: all but copy, the flags, the counters, the dates but created, and the
  * writer, which may lag in the alternate; and the CRC. */
@@ -91,82 +94,17 @@ static int load_copy(struct oofs *v, uint32_t lba, uint8_t copy, struct oofs_hdr
     return oofs_hdr_check(h, v->dev->sectors, why);
 }
 
-/* Whether block b is in an area the header names (the head, the bitmap, the log, the trees' extents, the last
- * block), and the next block where that may change. */
-static uint8_t held(const struct oofs_hdr *h, uint32_t b, uint32_t *until)
-{
-    uint32_t next = h->total_blocks;
-    int i;
-
-#define AREA(st, ct) do { uint32_t s_ = (st), e_ = (st) + (ct); \
-        if ((ct) && b >= s_ && b < e_) { *until = e_; return 1; } \
-        if ((ct) && s_ > b && s_ < next) next = s_; } while (0)
-    AREA(0, oofs_head_blocks(h->block_shift));
-    AREA(h->bitmap_start, h->bitmap_blocks);
-    AREA(h->log_start, h->log_blocks);
-    for (i = 0; i < OOFS_HDR_EXTENTS; i++) {
-        AREA(h->extents_extents[i].start, h->extents_extents[i].count);
-        AREA(h->catalog_extents[i].start, h->catalog_extents[i].count);
-    }
-    AREA(h->total_blocks - 1, 1);
-#undef AREA
-    *until = next;
-    return 0;
-}
-
-/* The bitmap against the areas the header names; counts its 0s into *zeros. */
-static int check_bitmap(struct chk *c, uint32_t *zeros)
-{
-    struct oofs *v = c->k.v;
-    struct oofs_hdr *h = &v->hdr;
-    uint32_t s, sectors, blk = 0, nfree = 0, stray = 0, lost = 0, past = 0, j, until = 0;
-    uint8_t ss = h->block_shift - OOFS_SECTOR_SHIFT, want = 0;
-    int err;
-
-    sectors = h->bitmap_blocks << ss;
-    for (s = 0; s < sectors; s++) {
-        err = oofs_read_sectors(v, (h->bitmap_start << ss) + s, 1, v->sec);
-        if (err)
-            return err;
-        for (j = 0; j < OOFS_SECTOR * 8UL; j++, blk++) {
-            uint8_t bit = (uint8_t)((v->sec[j >> 3] >> (j & 7)) & 1);
-            if (blk >= h->total_blocks) {
-                if (bit)
-                    past++;
-                continue;
-            }
-            if (blk == until)
-                want = held(h, blk, &until);
-            if (!bit)
-                nfree++;
-            if (bit == want)
-                continue;
-            if (bit) {
-                if (++stray <= SHOW_BLOCKS)
-                    error(c, "block %lu is in use in the bitmap, but nothing holds it", blk, 0);
-            } else {
-                if (++lost <= SHOW_BLOCKS)
-                    error(c, "block %lu is free in the bitmap, but a reserved area or tree holds it", blk, 0);
-            }
-        }
-    }
-    if (stray > SHOW_BLOCKS)
-        error(c, "... %lu blocks in all in use that nothing holds", stray, 0);
-    if (lost > SHOW_BLOCKS)
-        error(c, "... %lu blocks in all free that are held", lost, 0);
-    if (past)
-        error(c, "%lu bits past the volume's last block are set in the bitmap", past, 0);
-    *zeros = nfree;
-    return OOFS_OK;
-}
-
 /* A tree: its header node, then the walk. */
 static int check_tree(struct chk *c, uint8_t tree)
 {
-    struct oofs_tree t;
+    struct oofs_tree *t = tree == OOFS_TREE_CATALOG ? &c->k.v->cat : &c->k.v->ext;
     const char *why = 0;
-    int err = oofs_tree_load(c->k.v, tree, &t, &why);
+    int err = oofs_tree_load(c->k.v, tree, t, &why);
 
+    if (err) {
+        t->root = t->first_leaf = t->last_leaf = t->records = 0;
+        t->depth = 0;
+    }
     if (err == OOFS_EIO) {
         error(c, tree == OOFS_TREE_CATALOG ? "the catalog's header node can't be read"
                                            : "the extents tree's header node can't be read", 0, 0);
@@ -178,15 +116,11 @@ static int check_tree(struct chk *c, uint8_t tree)
         info(c, why ? why : "its extents can't be read", 0, 0);
         return OOFS_OK;
     }
-    if (tree == OOFS_TREE_CATALOG && t.root == 0) {
+    if (tree == OOFS_TREE_CATALOG && t->root == 0) {
         error(c, "the catalog is empty: it has no root folder", 0, 0);
         return OOFS_OK;
     }
-    err = oofs_walk_tree(&c->k, &t);
-    if (!err && tree == OOFS_TREE_EXTENTS && t.root)
-        error(c, "the extents tree has %lu records: checking them against the catalog and the bitmap is F3's",
-              t.records, 0);
-    return err;
+    return oofs_walk_tree(&c->k, t);
 }
 
 /* The volume's counts against the catalog's and the bitmap's: each wrong one in *bad, reported unless it will be
@@ -307,7 +241,7 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
 {
     struct chk c;
     uint32_t zeros, primary_errors = 0, was;
-    uint8_t fix_alt = 0, bad, repair = flags & OOFS_CHK_REPAIR;
+    uint8_t fix_alt = 0, bad, repair = flags & OOFS_CHK_REPAIR, trusted;
     int err;
 
     memset(&c, 0, sizeof c);
@@ -315,7 +249,11 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
     c.k.report = report;
     c.k.user = report_user;
     c.k.r = r;
+    c.k.repair = repair;
     memset(r, 0, sizeof *r);
+    oofs_xc_forget(v);
+    memset(&v->cat, 0, sizeof v->cat);
+    memset(&v->ext, 0, sizeof v->ext);
     if (v->mounted)
         return OOFS_EBUSY;
     if (!v->node || !v->node2 || v->node_size < 2 * OOFS_HDR_SIZE)
@@ -331,12 +269,29 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
     if (v->hdr.volume_flags & OOFS_VF_LOCKED)
         info(&c, "the volume is LOCKED", 0, 0);
 
-    /* The trees, then the bitmap and the counts. */
+    /* The trees and the streams; the overflow records' owners; then the bitmap and the counts. Repairs past the
+     * headers wait for a volume otherwise sound: trusted, no error found but in the alternate header. */
     err = check_tree(&c, OOFS_TREE_EXTENTS);
     if (!err)
         err = check_tree(&c, OOFS_TREE_CATALOG);
-    if (!err)
-        err = check_bitmap(&c, &zeros);
+    if (err)
+        return err;
+    oofs_chk_stream(&c.k, OOFS_ID_CATALOG, 0, v->hdr.catalog_extents, OOFS_HDR_EXTENTS, v->hdr.catalog_length);
+    trusted = !r->used_alternate && r->errors == fix_alt;
+    err = oofs_chk_overflow(&c.k, trusted);
+    if (err)
+        return err;
+    if (c.k.entries_bad) {
+        if (trusted && r->errors == fix_alt) {
+            err = oofs_chk_mend_entries(&c.k);
+            if (err)
+                return err;
+        } else {
+            error(&c, "%lu of the folders' entries counts are wrong; left, with the volume's other errors",
+                  c.k.entries_bad, 0);
+        }
+    }
+    err = oofs_chk_bitmap(&c.k, trusted && r->errors == fix_alt, &zeros);
     if (err)
         return err;
 

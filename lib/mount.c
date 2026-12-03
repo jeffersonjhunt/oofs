@@ -1,15 +1,20 @@
 /* mount.c: mount and unmount: the header (read, checked, CLEAN cleared and set), the trees' header records, and
  * the bitmap's cached sector. */
+#include <string.h>
 #include "oofs_int.h"
 
-/* Both trees' header nodes, checked; the catalog can't be empty (it holds the root folder). */
+/* Both trees' header nodes, checked; the catalog can't be empty (it holds the root folder). The extents tree
+ * first: the catalog's nodes past the header's 8 extents are found through it. */
 static int load_trees(struct oofs *v)
 {
     const char *why;
-    int err = oofs_tree_load(v, OOFS_TREE_CATALOG, &v->cat, &why);
+    int err;
 
+    oofs_xc_forget(v);
+    memset(&v->cat, 0, sizeof v->cat);
+    err = oofs_tree_load(v, OOFS_TREE_EXTENTS, &v->ext, &why);
     if (!err)
-        err = oofs_tree_load(v, OOFS_TREE_EXTENTS, &v->ext, &why);
+        err = oofs_tree_load(v, OOFS_TREE_CATALOG, &v->cat, &why);
     if (!err && v->cat.root == 0)
         err = OOFS_ECORRUPT;
     return err;
@@ -38,6 +43,7 @@ int oofs_mount(struct oofs *v, uint8_t flags)
     v->hdr_dirty = 0;
     v->bm_hint = 0;
     v->was_unclean = !(h->volume_flags & OOFS_VF_CLEAN);
+    v->mflags = flags;
     if (flags & OOFS_MOUNT_RDONLY) {
         v->mounted = 1;
         return OOFS_OK;
