@@ -194,7 +194,8 @@ always known from its own bytes.
 
 **Depth.** A tree is at most 16 deep (`OOFS_MAX_DEPTH`): a B-tree walk keeps its path in an array of 16, and
 `fsck.oofs` refuses a deeper tree. A tree is at most 2^32 − *N* bytes, 2^21 nodes at 2 KiB, so any balance rule
-that keeps three records in a non-root index node stays well inside 16; F2's rules must.
+that keeps three records in a non-root index node stays well inside 16; F2's rules must, and do
+([point 27](#open-in-version-0)).
 
 ### The header node
 
@@ -555,7 +556,8 @@ above states each as a rule.
     a class and the Finder can draw a generic icon by class. It lives in the desktop database, never in the catalog
     record. **Recommend: as stated, settled at F5 with the manifest.**
 
-***Raised at F1*** (`liboofs`'s base, `mkfs.oofs`, `fsck.oofs`), for the owner. F1 does what each recommends:
+***Raised at F1*** (`liboofs`'s base, `mkfs.oofs`, `fsck.oofs`), decided by the owner on 2026-12-03 as recommended;
+the code does what each says:
 
 19. **"Tiny test volumes" and the log.** The log is 32 nodes, at least 16, and 0 "only on tiny test volumes",
     which aren't defined. **Recommend:** `mkfs.oofs` makes 32 nodes, or 16 when 32 would take more than an eighth
@@ -580,3 +582,47 @@ above states each as a rule.
     left without CLEAN stays an error for F1's `fsck.oofs`, and a read-write mount and clean unmount clears it.
 25. **`writer` on a new volume.** "Who last mounted it read-write": **recommend** that `mkfs.oofs` writes its own
     code (`OOFL`), so the field is never empty.
+
+***Raised at F2*** (the catalog), for the owner. F2 does what each recommends:
+
+26. **Growing a tree.** The spec says a tree's length is its blocks and that the catalog's extents past 8 go in the
+    extents tree, but not when or how a tree grows. **Recommend:** before a change, the driver makes sure the tree
+    has a free node for every node the change could need (a split at each height and a new root, for each insert
+    the change makes), so that it never runs out half way; if not, the tree grows from the bitmap by what is
+    needed and at least 8 nodes, in whole nodes and whole blocks: its last extent extended in place if the blocks
+    after it are free, else a new extent in the next unused slot of the header's 8; both copies of the header are
+    written at once. A map node, when one is needed, is the first node of the stretch of the map it holds. A tree
+    never shrinks in version 0, and a free node's bytes are undefined. A catalog that would need a ninth extent
+    fails with `ENOSPC` until F3 builds the extents tree's records; the extents tree's own 8 are all it has, as
+    the spec says.
+27. **The balance rule** (the depth limit asks F2 for one). **Recommend, as F2's code does:** a node other than the
+    root keeps at least (*N* − 18 − *R*) / 2 bytes of records and their offsets, *R* being the largest record at
+    its height with its offset (394 in a catalog leaf, 266 in a catalog index node, 76 and 16 in the extents
+    tree); a node that falls below merges with a neighbour under the same parent if both fit in one node, and
+    otherwise the two share their records evenly by bytes; a split shares them evenly by bytes. So a non-root
+    catalog index node holds at least 4 records even at 2 KiB, and a tree of 2²¹ nodes is under 16 deep. When the
+    tree can't grow (the volume is full), a delete merges but doesn't share, so that a delete never needs a new
+    node; a node may then stay under the minimum. The minimum is the driver's rule, not the format's: `fsck.oofs`
+    doesn't check it, and a reader mustn't rely on it.
+28. **The least key.** The leftmost index node at each height keeps the tree's least key as its first. F2 rewrites
+    those keys in place when the least key changes, which needs the new key to be as long as the old: always true
+    in OOFS (the catalog's least record is the root folder's, (0, empty), never removed; the extents tree's keys
+    are all 10 bytes). **Recommend:** say so here, so that a later tree with variable keys knows to revisit it.
+29. **A new folder's counter and dates.** The spec says what makes a change counter go up but not where a new
+    folder's starts. **Recommend:** at 1, as `mkfs.oofs` starts the root's; a new file's or folder's three dates
+    are the time it was made. A folder's `modified` and `change` move whenever an entry is added, removed or
+    renamed (a change of case too), and the volume's `change` and `modified` on every change to the catalog.
+30. **What "the whole volume" is at F2 (point 24), and what `-y` writes.** **Recommend, as F2's `fsck.oofs` does:**
+    the headers, the bitmap against the reserved areas and the trees' extents, both trees (the map and its map
+    nodes, every node's layout, the order, the links, every record found again by a search) and the catalog's
+    records (each record's form, its thread and each thread's record, every parent a folder, each folder's
+    `entries`, the volume's counts and `next_id`). A stream (a file's data, an attribute stream, a record in the
+    extents tree) is F3's to check and, until then, an error. With `-y`, when no error is left, `fsck.oofs` sets
+    CLEAN, clears DAMAGED and writes `checked`, in both copies, as a clean unmount would; it repairs `next_id`
+    (to one past the highest ID), `file_count`, `folder_count` and `free_blocks` in the primary; a folder's wrong
+    `entries` it reports and leaves.
+31. **Restoring the primary (point 23), as built.** When the primary fails and the alternate passes, `fsck.oofs -y`
+    restores the primary from the alternate once it has walked the catalog to its end (whatever else it found),
+    with `next_id` one past the highest ID in the catalog if the alternate's is lower, `free_blocks`,
+    `file_count` and `folder_count` recounted, and `change` up by one. **Recommend: as built.**
+

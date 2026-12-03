@@ -29,11 +29,11 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
 | [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types |
-| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, `oofs_check` |
-| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350 |
+| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, `oofs_check` |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), fsck's walk of the trees (`walk.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
-| [`tests/`](tests/) | the unit tests (`unit.c`), the tool tests (`test_tools.py`) and the golden images (`golden/`, one for each format version) |
+| [`tests/`](tests/) | the unit tests (`unit.c`, and `btree.c` for the nodes, the B-tree and the catalog), the model test (`model.c`), the fuzzer (`fuzz.c`), the tool tests (`test_tools.py`), and the golden images (`golden/`: a new volume, and a catalog made by `golden.c`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's one gate |
 
 ```sh
@@ -51,6 +51,7 @@ A plain `Makefile` (a C library, two tools and a test binary need nothing CMake 
 
 ```sh
 tools/check.sh      # the gate: both builds, every test, the tables and registry, the object sizes (seconds)
+tools/check.sh --long   # and the model test at length and 10 minutes of fuzzing
 make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
 make test           # the unit and tool tests on both builds
 make size           # the library's object sizes
@@ -73,12 +74,16 @@ would take over an eighth of a small volume; `-l`), and a name (`-L`, UTF-8 in, 
 the creation time, for reproducible images. A volume fills its image or device: until the partition map is settled
 `-s` isn't taken for a block device.
 
-`fsck.oofs` (stage F1) checks both headers and their CRCs, the trees' header nodes, the bitmap against the reserved
-areas and the trees' extents, the free count, and CLEAN and DAMAGED. Exit codes as fsck's: 0 clean, 1 repaired,
-4 errors left, 8 an operational error (no image, an I/O error, another format version), 16 usage. Without `-y` it
-never writes. With `-y` it repairs only the alternate header (from a good primary) and the free count; a damaged
-primary (the alternate is read instead), a wrong bitmap bit, and a volume left without CLEAN are reported and left,
-for later stages.
+`fsck.oofs` (stage F2) checks both headers and their CRCs, the bitmap against the reserved areas and the trees'
+extents, both trees (the node map and its map nodes, every node's layout, the order of the keys, the links, every
+record found again by a search), and the catalog: each record's form, a thread for every record and a record for
+every thread, every parent a folder, each folder's entries, the volume's counts and `next_id`. A file's data or
+attribute stream is F3's, and an error until then. Exit codes as fsck's: 0 clean, 1 repaired, 4 errors left, 8 an
+operational error (no image, an I/O error, another format version), 16 usage. Without `-y` it never writes. With
+`-y` it repairs the alternate header from a good primary, the primary from a good alternate (with `next_id` past
+every ID in the catalog), the free, file and folder counts and `next_id`, and, when nothing is left wrong, sets
+CLEAN, clears DAMAGED and writes `checked` ([format.md](spec/format.md), points 23-24, 30-31). A wrong bitmap bit or
+a folder's wrong `entries` is reported and left.
 
 ## The plan
 
@@ -89,7 +94,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 |---|---|
 | **F0** | the format, version 0: the byte-level spec and the fold and order table (this) |
 | **F1** | the library's base: the block devices (a file, RAM), the volume header and its copy, the bitmap, `mkfs.oofs`, and `fsck.oofs` for those (built) |
-| F2 | the catalog: the B-tree (insert, delete, split, merge), threads, lookup by path and by ID; the model test and the fuzzer start |
+| **F2** | the catalog: the B-tree (insert, delete, split, merge), threads, lookup by path and by ID; the model test and the fuzzer start (built) |
 | F3 | files: extents in the record and the overflow tree; read, write, truncate, delete |
 | F4 | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux |
 | F5 | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes |
@@ -114,6 +119,9 @@ From the design, so that the code that runs on Linux is the code that runs on th
 - **The block device and the clock are callbacks:** read and write N sectors at an LBA, a write barrier, the time.
 - **Errors are return codes,** one set for every driver, which the FUSE frontend turns into `errno` values and
   OODOS into its own.
+- **Two node buffers** in the context (`OOFS_NODE_BUFS`): a split holds the node and its new sibling, a merge or a
+  borrow the node and its neighbour; the parent is changed after, from the path, and the header record, map bits
+  and neighbours' links a sector at a time through the sector buffer.
 - **Code size is watched,** per module, once a 65C816 C compiler is chosen: the library has to fit beside OODOS.
 
 And for the books and the spec: our own words. OOFS is inspired by HFS; nothing here is copied from Apple's

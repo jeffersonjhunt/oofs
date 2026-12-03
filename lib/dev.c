@@ -3,13 +3,14 @@
 #include "oofs.h"
 
 void oofs_init(struct oofs *v, const struct oofs_dev *dev, oofs_clock_fn clock, void *clock_user,
-               uint8_t *node, uint16_t node_size)
+               uint8_t *nodes, uint16_t node_size)
 {
     memset(v, 0, sizeof *v);
     v->dev = dev;
     v->clock = clock;
     v->clock_user = clock_user;
-    v->node = node;
+    v->node = nodes;
+    v->node2 = nodes ? nodes + node_size : 0;
     v->node_size = node_size;
     memcpy(v->writer, "OOFL", 4);
 }

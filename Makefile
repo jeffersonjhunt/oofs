@@ -9,7 +9,7 @@
 
 CC      ?= cc
 WARN    := -std=c99 -Wall -Wextra -Werror -pedantic
-INC     := -Iinclude -Ihost
+INC     := -Iinclude -Ihost -Ilib
 VARIANT ?= rel
 
 ifeq ($(VARIANT),san)
@@ -27,8 +27,9 @@ LIB_SRC  := $(wildcard lib/*.c)
 HOST_SRC := $(wildcard host/*.c)
 LIB_OBJ  := $(LIB_SRC:%.c=$(B)/%.o)
 HOST_OBJ := $(HOST_SRC:%.c=$(B)/%.o)
-HDRS     := $(wildcard include/*.h host/*.h)
-BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(B)/unit
+HDRS     := $(wildcard include/*.h host/*.h lib/*.h)
+TESTS    := unit btree model fuzz golden
+BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%)
 
 .PHONY: all bins test size clean
 all:
@@ -60,12 +61,16 @@ $(B)/mkfs.oofs: $(B)/cmd/mkfs.o $(B)/libhost.a $(B)/liboofs.a
 $(B)/fsck.oofs: $(B)/cmd/fsck.o $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
 
-$(B)/unit: $(B)/tests/unit.o $(B)/libhost.a $(B)/liboofs.a
+$(TESTS:%=$(B)/%): $(B)/%: $(B)/tests/%.o $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
 
 test: all
 	build/rel/unit
 	build/san/unit
+	build/rel/btree
+	build/san/btree
+	build/san/model -r 2 -n 3000
+	build/san/fuzz -i 3000
 	python3 -I tests/test_tools.py --bin build/rel
 	python3 -I tests/test_tools.py --bin build/san
 

@@ -1,4 +1,4 @@
-/* oofs.h: liboofs, the OOFS driver's library. Stage F1: the base.
+/* oofs.h: liboofs, the OOFS driver's library. Stages F1 (the base) and F2 (the catalog).
  *
  * The rules (README.md, "Rules for the C"): C99 with no floating point, variable-length arrays or recursion; no
  * malloc (the caller gives a context holding the buffers); on-disk bytes only through the accessors; a small
@@ -8,6 +8,10 @@
  * F1 has: the error codes, the accessors, CRC-32, FAT dates, the name rules, the block device and clock callbacks,
  * the volume header and its alternate, the bitmap, making a volume (oofs_mkfs), mount and unmount as far as the
  * header and the bitmap go, and the checks fsck.oofs makes of those (oofs_check).
+ *
+ * F2 adds: the B-tree nodes and the trees (lib/node.c, lib/btree.c, internal: lib/oofs_int.h), the catalog's
+ * records and threads with lookup by name, by ID and by path, create, remove, rename and move, readdir and the
+ * counters (lib/catalog.c), and fsck's walk of both trees and the catalog (lib/walk.c).
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -29,6 +33,9 @@
 #define OOFS_NODE_SHIFT_MAX 13
 #define OOFS_NODE_MAX       8192
 #define OOFS_HDR_EXTENTS    8       /* extents a tree keeps in the volume header */
+#define OOFS_NODE_BUFS      2       /* node buffers the context needs (oofs_init) */
+#define OOFS_REC_MAX        392     /* the largest record: a catalog leaf record with a 255-character name */
+#define OOFS_KEY_MAX        260     /* the largest key, with its pad */
 
 /* volume_flags */
 #define OOFS_VF_CLEAN       0x0001u
@@ -54,6 +61,11 @@
 #define OOFS_CAT_MAX_KEY    260
 #define OOFS_EXT_MAX_KEY    10
 
+/* Catalog record kinds */
+#define OOFS_KIND_FOLDER    1
+#define OOFS_KIND_FILE      2
+#define OOFS_KIND_THREAD    3
+
 /* ---- Errors: one set for every driver. 0 is success; each error is negative. ---- */
 enum oofs_err {
     OOFS_OK        = 0,
@@ -67,7 +79,11 @@ enum oofs_err {
     OOFS_EBUSY     = -8,   /* the context is in the wrong state (mounted, not mounted) */
     OOFS_ENAME     = -9,   /* a name the rules refuse (an excluded code, too long, empty) */
     OOFS_EDAMAGED  = -10,  /* the volume is marked DAMAGED: fsck.oofs first */
-    OOFS_ERANGE    = -11   /* a value out of the format's range (a date, a size) */
+    OOFS_ERANGE    = -11,  /* a value out of the format's range (a date, a size) */
+    OOFS_ENOENT    = -12,  /* no such file or folder */
+    OOFS_EEXIST    = -13,  /* the name is taken (in any case) */
+    OOFS_ENOTEMPTY = -14,  /* the folder has entries */
+    OOFS_ENOTDIR   = -15   /* a file where a folder is needed */
 };
 const char *oofs_strerror(int err);
 
@@ -146,6 +162,21 @@ uint32_t oofs_head_blocks(uint8_t block_shift);
 /* The sector of the alternate header of a volume of total_blocks blocks. */
 uint32_t oofs_alt_sector(uint32_t total_blocks, uint8_t block_shift);
 
+/* ---- A B-tree, as the context keeps it: its header record, decoded (spec/format.md, "The header node") ---- */
+struct oofs_tree {
+    uint32_t root, first_leaf, last_leaf, records, nodes, free_nodes;
+    uint16_t depth;
+    uint8_t  tree;                  /* OOFS_TREE_CATALOG or OOFS_TREE_EXTENTS */
+    uint8_t  dirty;                 /* the header record needs writing */
+};
+
+/* A B-tree walk's path: at each height (index 0 the leaves), the node, the record taken, and the node's
+ * neighbours under the same parent (0 none). */
+struct oofs_path {
+    uint32_t node, left, right;
+    uint16_t idx;
+};
+
 /* ---- The context: the caller's, with every buffer the library uses ---- */
 struct oofs {
     /* set by the caller before use */
@@ -153,8 +184,9 @@ struct oofs {
     oofs_clock_fn clock;
     void         *clock_user;
     uint8_t       writer[4];        /* this driver's code for the header's writer field, e.g. "OOFL" */
-    uint8_t      *node;             /* a buffer of node_size bytes (OOFS_NODE_MAX covers every volume) */
-    uint16_t      node_size;
+    uint8_t      *node;             /* the first node buffer, node_size bytes */
+    uint8_t      *node2;            /* the second, right after it */
+    uint16_t      node_size;        /* each buffer's size (OOFS_NODE_MAX covers every volume) */
 
     /* the library's */
     struct oofs_hdr hdr;            /* the volume's header, as mounted */
@@ -166,11 +198,21 @@ struct oofs {
     uint8_t  hdr_dirty;
     uint8_t  was_unclean;           /* the volume wasn't CLEAN when mounted */
     uint32_t bm_hint;               /* where the next allocation's search starts */
+
+    /* F2: the trees, a walk's path, and the record and key buffers */
+    struct oofs_tree cat, ext;
+    struct oofs_path path[OOFS_MAX_DEPTH];
+    uint8_t  below;                 /* the last descent met a key under an index node's first */
+    uint16_t rec_len;
+    uint8_t  rec[OOFS_REC_MAX];     /* the B-tree's record in hand: the one inserted, or a separator going up */
+    uint8_t  crec[OOFS_REC_MAX];    /* the catalog's: the record it builds */
+    uint8_t  key[OOFS_KEY_MAX + 2]; /* a key searched for */
 };
 
-/* Fill ctx's caller fields and zero the rest. */
+/* Fill ctx's caller fields and zero the rest. nodes is OOFS_NODE_BUFS buffers of node_size bytes, one after
+ * another: a split needs the node and its new sibling at once, a merge the node and its neighbour. */
 void oofs_init(struct oofs *v, const struct oofs_dev *dev, oofs_clock_fn clock, void *clock_user,
-               uint8_t *node, uint16_t node_size);
+               uint8_t *nodes, uint16_t node_size);
 
 /* Block I/O, in the volume's blocks */
 int oofs_read_sectors(struct oofs *v, uint32_t lba, uint32_t count, void *buf);
@@ -220,16 +262,58 @@ int oofs_mkfs(struct oofs *v, const struct oofs_mkfs_opts *o);
 
 /* ---- Mount and unmount ---- */
 #define OOFS_MOUNT_RDONLY 0x01
-/* Read the primary header and check it. Read-write: refused if LOCKED (OOFS_EROFS) or DAMAGED (OOFS_EDAMAGED);
- * clears CLEAN and writes the header. A volume that wasn't CLEAN gets its free count recounted. */
+/* Read the primary header and check it, and the trees' header nodes. Read-write: refused if LOCKED (OOFS_EROFS)
+ * or DAMAGED (OOFS_EDAMAGED); clears CLEAN and writes the header. A volume that wasn't CLEAN gets its free count
+ * recounted. */
 int oofs_mount(struct oofs *v, uint8_t flags);
 /* Flush, set CLEAN, write the primary and the alternate. */
 int oofs_unmount(struct oofs *v);
 /* Flush the bitmap and the header, with a barrier, leaving CLEAN as it is. */
 int oofs_sync(struct oofs *v);
 
+/* ---- The catalog (spec/format.md, "The catalog") ----
+ *
+ * Names are Latin-1 as typed, 1-255 characters (spec/order.md); the library folds them for the key and keeps the
+ * case in the record. Each call needs the volume mounted; those that change it, mounted read-write. */
+struct oofs_entry {
+    uint32_t id, parent;
+    uint16_t kind;                  /* OOFS_KIND_FOLDER or OOFS_KIND_FILE */
+    uint16_t flags;
+    uint8_t  type[4], creator[4];
+    uint32_t created, modified, accessed;
+    uint32_t attr_length;
+    struct oofs_extent attr_extent;
+    uint8_t  finder[32];
+    uint32_t data_length;           /* a file's */
+    struct oofs_extent data_extents[3];
+    uint32_t entries, change;       /* a folder's */
+    uint8_t  name_length;           /* 0 for the root */
+    uint8_t  name[OOFS_NAME_MAX];   /* as typed */
+};
+
+/* The entry name in folder parent: OOFS_ENOENT if none, OOFS_ENAME for a name the rules refuse. */
+int oofs_lookup(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, struct oofs_entry *e);
+/* The entry with this ID, through its thread: OOFS_ENOENT if none. */
+int oofs_get(struct oofs *v, uint32_t id, struct oofs_entry *e);
+/* A path from the root: components separated by '/', empty ones skipped, "." and ".." as Linux reads them.
+ * OOFS_ENOTDIR when a component before the last is a file. */
+int oofs_resolve(struct oofs *v, const uint8_t *path, uint16_t len, struct oofs_entry *e);
+/* Make an empty file or folder name in folder parent; e (if not 0) gets it. OOFS_EEXIST if the name is taken in
+ * any case, OOFS_ENOTDIR if parent is a file, OOFS_ENOSPC when IDs or space run out. */
+int oofs_create(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, uint16_t kind,
+                struct oofs_entry *e);
+/* Remove a file or an empty folder: OOFS_ENOTEMPTY if it has entries. */
+int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len);
+/* Rename and move: OOFS_EEXIST if the new name is another entry's, OOFS_EINVAL if a folder would go inside
+ * itself. A change of case alone is a rename. */
+int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,
+                uint32_t new_parent, const uint8_t *new_name, uint16_t new_len);
+/* A folder's entries in name order: after 0 gives the first, after the last one given the next (e and after may
+ * be the same). OOFS_ENOENT past the last. */
+int oofs_readdir(struct oofs *v, uint32_t folder, const struct oofs_entry *after, struct oofs_entry *e);
+
 /* ---- Checking (fsck.oofs) ---- */
-#define OOFS_CHK_REPAIR 0x01          /* repair what F1 may: the alternate header, the free count */
+#define OOFS_CHK_REPAIR 0x01          /* repair: the headers, the counts, CLEAN once the whole volume is checked */
 
 enum oofs_chk_level { OOFS_CHK_INFO = 0, OOFS_CHK_ERROR = 1, OOFS_CHK_FIXED = 2 };
 /* Each finding: a level and a line of text, a printf format holding up to two %lu, for a and b. */
@@ -241,7 +325,8 @@ struct oofs_check_result {
     uint8_t  used_alternate;    /* the primary failed; the alternate was read */
 };
 /* Check the volume on v->dev (not mounted). Returns 0 when it ran (the findings in r), or an error that stopped it
- * (OOFS_EIO; OOFS_EVERSION when the only header is another version's). */
+ * (OOFS_EIO; OOFS_EVERSION when the only header is another version's). With OOFS_CHK_REPAIR, a volume found
+ * without errors gets CLEAN, loses DAMAGED, and has checked set (point 24). */
 int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
                struct oofs_check_result *r);
 

@@ -88,7 +88,7 @@ static int to_latin1(const char *in, uint8_t *out, size_t max, size_t *len)
 
 int main(int argc, char **argv)
 {
-    static uint8_t node[OOFS_NODE_MAX];
+    static uint8_t node[OOFS_NODE_BUFS * OOFS_NODE_MAX];
     struct oofs v;
     struct oofs_filedev f;
     struct oofs_hostclock clk = { 0 };
@@ -215,7 +215,7 @@ int main(int argc, char **argv)
     o.name = lname;
     o.name_length = (uint8_t)lname_len;
 
-    oofs_init(&v, &f.dev, oofs_hostclock, &clk, node, sizeof node);
+    oofs_init(&v, &f.dev, oofs_hostclock, &clk, node, OOFS_NODE_MAX);
     err = oofs_mkfs(&v, &o);
     oofs_filedev_close(&f);
     if (err) {

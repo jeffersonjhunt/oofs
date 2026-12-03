@@ -2,7 +2,7 @@
  * the intent log, the extents tree (its header node), the catalog (its header node and a leaf holding the root
  * folder and its thread), free blocks, and the last block for the alternate header. */
 #include <string.h>
-#include "oofs.h"
+#include "oofs_int.h"
 
 static uint32_t div_up(uint32_t a, uint32_t b)
 {
@@ -99,28 +99,18 @@ static void header_node(uint8_t *n, uint32_t nsize, uint8_t tree, uint32_t nodes
     oofs_put16le(n + nsize - 6, (uint16_t)(nsize - 6));
 }
 
-/* The catalog's first leaf: the root folder, key (0, empty), and its thread, key (1, empty). */
-static void root_leaf(uint8_t *n, uint32_t nsize, uint32_t date)
+/* The catalog's first leaf, made by the node layer and the catalog's record builders as any later insert makes
+ * them: the root folder, key (0, empty), and its thread, key (1, empty). v->crec holds each record in turn. */
+static void root_leaf(struct oofs *v, uint32_t nsize, uint32_t date)
 {
-    uint8_t *r = n + 16 + 6;                /* the root folder's data, after its 6-byte key */
-    uint8_t *t = n + 122;                   /* the thread's key */
+    uint8_t *n = v->node;
+    uint16_t N = (uint16_t)nsize, len;
 
-    memset(n, 0, nsize);
-    n[8] = OOFS_NK_LEAF;
-    n[9] = 1;
-    oofs_put16le(n + 10, 2);
-    oofs_put16le(r + 0, 1);                 /* kind: folder */
-    oofs_put32le(r + 4, OOFS_ID_ROOT);
-    oofs_put32le(r + 16, date);             /* created */
-    oofs_put32le(r + 20, date);             /* modified */
-    oofs_put32le(r + 24, date);             /* accessed */
-    oofs_put32le(r + 76, 1);                /* change */
-    oofs_put32le(t, OOFS_ID_ROOT);          /* the thread's key: (1, empty) */
-    oofs_put16le(t + 6, 3);                 /* kind: thread */
-    oofs_put16le(t + 8, 1);                 /* target_kind: folder; parent 0, name_length 0 */
-    oofs_put16le(n + nsize - 2, 16);
-    oofs_put16le(n + nsize - 4, 122);
-    oofs_put16le(n + nsize - 6, 138);
+    oofs_nd_init(n, N, OOFS_NK_LEAF, 1);
+    len = oofs_cat_record(v->crec, OOFS_ID_NONE, 0, 0, OOFS_KIND_FOLDER, OOFS_ID_ROOT, date);
+    oofs_nd_insert(n, N, 0, v->crec, len);
+    len = oofs_cat_thread(v->crec, OOFS_ID_ROOT, OOFS_KIND_FOLDER, OOFS_ID_NONE, 0, 0);
+    oofs_nd_insert(n, N, 1, v->crec, len);
 }
 
 static int write_node(struct oofs *v, const struct oofs_extent *e, uint32_t k)
@@ -206,7 +196,7 @@ int oofs_mkfs(struct oofs *v, const struct oofs_mkfs_opts *o)
     err = write_node(v, &h->catalog_extents[0], 0);
     if (err)
         return err;
-    root_leaf(v->node, nsize, h->created);
+    root_leaf(v, nsize, h->created);
     err = write_node(v, &h->catalog_extents[0], 1);
     if (!err)
         err = oofs_barrier(v);
