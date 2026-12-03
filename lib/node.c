@@ -572,12 +572,18 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
 
 int oofs_tree_reserve(struct oofs *v, struct oofs_tree *t, uint32_t need)
 {
+    uint32_t want;
     int err, tries = 0;
 
     while (t->free_nodes < need) {
         if (++tries > 4)
             return OOFS_ENOSPC;
-        err = oofs_tree_grow(v, t, need - t->free_nodes > GROW_MIN ? need - t->free_nodes : GROW_MIN);
+        want = need - t->free_nodes > GROW_MIN ? need - t->free_nodes : GROW_MIN;
+        /* the extents tree has only the header's 8 extents: it grows by its own size at least, so that they reach
+         * 2^8 times its first (point 32) */
+        if (t->tree == OOFS_TREE_EXTENTS && want < t->nodes)
+            want = t->nodes;
+        err = oofs_tree_grow(v, t, want);
         if (err)
             return err;
     }
