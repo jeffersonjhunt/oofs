@@ -16,17 +16,19 @@ step() { printf '\n== %s\n' "$*"; }
 step "build (rel -Os, san -fsanitize=address,undefined)"
 make --no-print-directory -s all
 
-step "unit tests: the base (unit), the nodes, B-tree and catalog (btree)"
+step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files)"
 build/rel/unit
 build/san/unit
 build/rel/btree
 build/san/btree
+build/rel/files
+build/san/files
 
 step "model test (seeded: liboofs against a model in memory) and fuzzer (damaged images, sanitizer build)"
 build/san/model -r 2 -n 3000
 build/san/fuzz -i 3000
 
-step "tool tests: mkfs.oofs, fsck.oofs, the golden image"
+step "tool tests: mkfs.oofs, fsck.oofs, the golden images"
 python3 -I tests/test_tools.py --bin build/rel
 python3 -I tests/test_tools.py --bin build/san
 

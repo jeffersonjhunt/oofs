@@ -21,6 +21,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "tests", "golden", "v0-1m.oofs.gz")
 GOLDEN_CAT = os.path.join(ROOT, "tests", "golden", "v0-cat-1m.oofs.gz")
+GOLDEN_FILES = os.path.join(ROOT, "tests", "golden", "v0-files-1m.oofs.gz")
 
 failures = []
 count = 0
@@ -520,6 +521,134 @@ def test_golden_catalog(t):
     check(24 in entries and entries[24]["count"] == 0 and 25 not in entries, "catalog golden: the removed file")
 
 
+def test_golden_files(t):
+    """The committed files image (tests/golden.c files): fsck clean, the same bytes made again, and decoded by the
+    spec alone: each file's extents from its record and, past its 3, from the extents tree's overflow records in
+    position order; its blocks exactly ceil(length / B); its bytes the pattern it was written with (zeros over a
+    gap); the folder's attribute stream; and the bitmap exactly the blocks that something owns, none owned twice
+    (spec/format.md, "Extents and streams", "The allocation bitmap", "The extents overflow tree")."""
+    p = t.path("golden-files.img")
+    with gzip.open(GOLDEN_FILES, "rb") as src, open(p, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    expect(t, p, 0, "the files golden image", "-n")
+    q = t.path("golden-files-again.img")
+    r = subprocess.run([t.golden_bin, "files", q], capture_output=True, text=True)
+    check(r.returncode == 0 and sha(q) == sha(p), "tests/golden.c files makes the files golden image's bytes again")
+    c = Catalog(p)
+    h, B = c.h, c.B
+    total = u32(h, 0x0C)
+    image = open(p, "rb").read()
+
+    # the extents tree: its nodes through the header's 8 extents, its leaves from first_leaf
+    ext = b""
+    for i in range(8):
+        start, count = struct.unpack_from("<II", h, 0x4C + 8 * i)
+        if count:
+            ext += image[start * B:(start + count) * B]
+    check(len(ext) == u32(h, 0x48), "files golden: the extents tree's extents hold its length")
+    N = c.N
+    hn = ext[0:N]
+    root, first, last, nrec = struct.unpack_from("<IIII", hn, 16)
+    check(hn[16 + 30] == 2 and struct.unpack_from("<H", hn, 16 + 26)[0] == 10, "files golden: extents header record")
+    over, k = {}, first
+    while k:
+        b = ext[k * N:(k + 1) * N]
+        check(b[8] == 3 and b[9] == 1, "files golden: an extents leaf")
+        n = u16(b, 10)
+        offs = [u16(b, N - 2 - 2 * i) for i in range(n + 1)]
+        for i in range(n):
+            rec = b[offs[i]:offs[i + 1]]
+            check(len(rec) == 74 and rec[5] == 0, "files golden: an overflow record's length and reserved byte")
+            ident, fork, pos = u32(rec, 0), rec[4], u32(rec, 6)
+            exts = [struct.unpack_from("<II", rec, 10 + 8 * j) for j in range(8)]
+            over.setdefault((ident, fork), []).append((pos, exts))
+        k = u32(b, 0)
+    check(sum(len(x) for x in over.values()) == nrec, "files golden: the extents tree's records")
+
+    owned = [0] * total
+
+    def own(start, count):
+        for blk in range(start, start + count):
+            check(0 <= blk < total, "files golden: a block inside the volume")
+            if 0 <= blk < total:
+                owned[blk] += 1
+
+    def stream(ident, fork, slots, length):
+        """The stream's extents, in order: the record's, then the overflow records', positions checked."""
+        exts = [e for e in slots if e[1]]
+        check(all(e == (0, 0) for e in slots[len(exts):]), "files golden: used slots first, unused zero")
+        recs = sorted(over.get((ident, fork), []))
+        pos = sum(e[1] for e in exts)
+        check(not recs or len(exts) == len(slots), "files golden: overflow only past full slots")
+        for i, (rpos, rexts) in enumerate(recs):
+            check(rpos == pos, "files golden: an overflow record's position (ID %d)" % ident)
+            used = [e for e in rexts if e[1]]
+            check(used and (i == len(recs) - 1 or len(used) == 8), "files golden: only the last has unused slots")
+            exts += used
+            pos += sum(e[1] for e in used)
+        check(pos == (length + B - 1) // B, "files golden: ID %d's blocks are ceil(length / B)" % ident)
+        data = b"".join(image[s * B:(s + n) * B] for s, n in exts)[:length]
+        for s, n in exts:
+            own(s, n)
+        return data, recs
+
+    # the reserved areas and the trees
+    own(0, 1 if h[6] >= 11 else (3 if h[6] == 9 else 2))
+    own(total - 1, 1)
+    own(u32(h, 0x38), u32(h, 0x3C))
+    own(u32(h, 0x40), u32(h, 0x44))
+    for base in (0x4C, 0x90):
+        for i in range(8):
+            start, count = struct.unpack_from("<II", h, base + 8 * i)
+            own(start, count)
+
+    def pattern(seed, length, holes=()):
+        out = bytearray((7 * i + 13 * seed + i // 256) & 0xFF for i in range(length))
+        for a, b in holes:
+            out[a:b] = bytes(b - a)
+        return bytes(out)
+
+    want = {"empty": (1, 0), "one": (2, 1), "block": (3, 1024), "block+1": (4, 1025), "Odd.txt": (5, 5000),
+            "Big.bin": (6, 102400), "Fragmented": (7, 12 * 1024), "Grown": (9, 3100), "Cut": (10, 2500)}
+    seen = {}
+    for rec in c.leaves():
+        (parent, places), K = key_of(rec)
+        kind = u16(rec, K)
+        if kind not in (1, 2):
+            continue
+        d = rec[K:]
+        ident = u32(d, 4)
+        alen = u32(d, 28)
+        adata, _ = stream(ident, 1, [struct.unpack_from("<II", d, 32)], alen)
+        if kind == 1:
+            if ident == 16:
+                check(alen == 22 and adata == b"OOAT\0\0\1\0CMNT\5\0\0\0hello\0",
+                      "files golden: Docs's attribute stream, one comment item")
+            else:
+                check(alen == 0, "files golden: no attribute stream")
+            continue
+        name = typed_name(places, rec[K + 100:], spec_table("order.bin"), spec_table("fold.bin")).decode("latin-1")
+        length = u32(d, 72)
+        data, recs = stream(ident, 0, [struct.unpack_from("<II", d, 76 + 8 * i) for i in range(3)], length)
+        seen[name] = (length, data, recs)
+    check(sorted(seen) == sorted(want), "files golden: the files")
+    for name, (seed, length) in want.items():
+        got = seen.get(name, (None, None, None))
+        holes = [(100, 3000)] if name == "Grown" else []
+        check(got[0] == length and got[1] == pattern(seed, length, holes), "files golden: %s's length and bytes" % name)
+    recs = seen.get("Fragmented", (0, 0, []))[2]
+    check([r[0] for r in recs] == [3, 11] and nrec == 2, "files golden: Fragmented's two overflow records, at 3 and 11")
+
+    # the bitmap: exactly what is owned, nothing twice; free_blocks its 0s
+    bm = image[u32(h, 0x38) * B:(u32(h, 0x38) + u32(h, 0x3C)) * B]
+    bits = [bm[i // 8] >> (i % 8) & 1 for i in range(total)]
+    check(max(owned) == 1, "files golden: no block owned twice")
+    check(bits == [1 if o else 0 for o in owned], "files golden: the bitmap is exactly what is owned")
+    check(u32(h, 0x10) == bits.count(0), "files golden: free_blocks")
+    check(any(owned[i] == 0 and any(owned[i - j] for j in range(1, 3)) for i in range(3, total - 3)),
+          "files golden: the removed file's blocks are free between Fragmented's")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True, help="the build directory holding mkfs.oofs and fsck.oofs")
@@ -531,6 +660,7 @@ def main():
         test_damage(t)
         test_golden(t)
         test_golden_catalog(t)
+        test_golden_files(t)
     print(f"test_tools ({args.bin}): {count} checks, {len(failures)} failed")
     return 1 if failures else 0
 
