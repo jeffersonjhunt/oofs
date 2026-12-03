@@ -77,6 +77,7 @@ int fmap_errno(int e)
     case OOFS_ENOTDIR:   return ENOTDIR;
     case OOFS_EFBIG:     return EFBIG;
     case OOFS_EISDIR:    return EISDIR;
+    case OOFS_EAGAIN:    return EAGAIN;
     default:             return EIO;
     }
 }
