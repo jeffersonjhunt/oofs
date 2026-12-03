@@ -680,3 +680,26 @@ was F3's: [point 32](#open-in-version-0)):
     no bytes, or a truncate to the length the file has, changes nothing. The access date's rule is the spec's:
     written when `accessed` is older than `modified` (strictly: equal isn't older) or more than a day older than
     now, and only on a read-write mount without `noatime`.
+
+***Raised at F4*** (`oofs-fuse`), for the owner. F4 does what each recommends:
+
+38. **What LOCKED forbids, and who enforces it.** [Flags](#flags) says a LOCKED record "can't be written,
+    truncated, renamed, moved or deleted, nor its metadata changed but for this flag and `accessed`", and the design
+    maps it to Linux's write bits (`chmod a-w` sets it, `chmod u+w` clears it). Linux's programs read a file
+    without write bits as vfat's read-only attribute: git makes its objects 0444 and then renames them into place,
+    `rm -f`, `tar` and every program run as root write, rename and remove such files, so a FUSE driver that refused
+    them would break git and `make`. **Recommend:** the library enforces nothing for LOCKED (`oofs_set` changes a
+    LOCKED record's fields like any other's), and each driver says what it forbids: `oofs-fuse` shows LOCKED as the
+    write bits clear and leaves the refusal to the kernel's permission check (`default_permissions`), as vfat does,
+    so a user who isn't root can't write a locked file, and a file made with no write bit (`open(O_CREAT, 0444)`)
+    is made LOCKED; OODOS 2.x's driver gives LOCKED the full meaning above. This section's table then says "a driver
+    for a system with permissions of its own maps it to them".
+39. **A file unlinked while it is open.** POSIX keeps an unlinked file readable and writable until its last close;
+    a catalog record can't be without a name, and the volume has no place for one. **Recommend, as built:**
+    `oofs-fuse` moves such a file (unlinked, or replaced by a rename) into a folder at the root, `.oofs-orphans`,
+    HIDDEN and SYSTEM, under its ID in hex, and removes it at its last close; it empties and removes the folder at
+    every read-write mount (after a crash) and at unmount, hides it from the root's listing and refuses the name
+    to a program (`EPERM`). `fsck.oofs` sees an ordinary folder. A later version might give the orphans a reserved
+    ID (6 to 15) as their parent instead of a name, out of every listing; F6, with the intent log, is the place to
+    decide. A rename over an existing file is two library calls (the target removed or orphaned, then the rename):
+    one of the operations the design already gives the intent log.
