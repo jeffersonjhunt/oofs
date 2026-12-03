@@ -26,6 +26,8 @@ int oofs_write_sectors(struct oofs *v, uint32_t lba, uint32_t count, const void 
 {
     if (count == 0 || lba > v->dev->sectors || count > v->dev->sectors - lba)
         return OOFS_EIO;
+    if (v->xsec_lba - lba < count)
+        v->xsec_lba = 0;                /* the extents tree's sector in hand is written over */
     return v->dev->write(v->dev->user, lba, count, buf) ? OOFS_EIO : OOFS_OK;
 }
 

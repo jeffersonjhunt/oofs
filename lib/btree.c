@@ -551,10 +551,13 @@ static int finish(struct oofs *v, struct oofs_tree *t, int err, uint8_t least)
     return err;
 }
 
-static int writable(struct oofs *v)
+/* A change may begin: the volume writable, and the overflow record in hand forgotten if this is its tree. */
+static int writable(struct oofs *v, const struct oofs_tree *t)
 {
     if (!v->mounted)
         return OOFS_EBUSY;
+    if (t->tree == OOFS_TREE_EXTENTS)
+        v->xc.valid = 0;
     return v->mounted == 2 ? OOFS_OK : OOFS_EROFS;
 }
 
@@ -563,7 +566,7 @@ int oofs_bt_insert(struct oofs *v, struct oofs_tree *t, const uint8_t *rec, uint
     uint16_t N = OOFS_NSIZE(v);
     uint32_t k;
     uint8_t least;
-    int err = writable(v), r;
+    int err = writable(v, t), r;
 
     if (err)
         return err;
@@ -607,7 +610,7 @@ int oofs_bt_insert(struct oofs *v, struct oofs_tree *t, const uint8_t *rec, uint
 int oofs_bt_delete(struct oofs *v, struct oofs_tree *t, const uint8_t *key)
 {
     uint8_t least, borrow = 1;
-    int err = writable(v), r;
+    int err = writable(v, t), r;
 
     if (err)
         return err;
@@ -636,7 +639,7 @@ int oofs_bt_replace(struct oofs *v, struct oofs_tree *t, const uint8_t *rec, uin
 {
     uint16_t N = OOFS_NSIZE(v);
     uint8_t least;
-    int err = writable(v), r;
+    int err = writable(v, t), r;
 
     if (err)
         return err;

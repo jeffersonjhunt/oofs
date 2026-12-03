@@ -61,6 +61,8 @@ const char *oofs_strerror(int err)
     case OOFS_EEXIST:   return "the name is taken";
     case OOFS_ENOTEMPTY: return "the folder isn't empty";
     case OOFS_ENOTDIR:  return "not a folder";
+    case OOFS_EFBIG:    return "past a stream's 4 GiB - 1";
+    case OOFS_EISDIR:   return "a folder";
     default:            return "unknown error";
     }
 }

@@ -1,8 +1,10 @@
-/* model.c: the model test. Random sequences of create, remove, rename and move, lookup (by name, ID and path) and
- * readdir run against liboofs and against a small model in memory of what the volume should hold; each call's
- * result is compared with the model's, the entries it touched after each step, and everything (every entry, every
- * folder's listing, the counts and counters) every so often and at the end of each run, when fsck must find the
- * volume clean. Seeded and repeatable.
+/* model.c: the model test. Random sequences of create, remove, rename and move, lookup (by name, ID and path),
+ * readdir, and a file's write, read and truncate run against liboofs and against a small model in memory of what
+ * the volume should hold; each call's result is compared with the model's, the entries it touched after each step
+ * (a file's length and every byte the call touched), and everything (every entry, every folder's listing, every
+ * file's bytes, the counts and counters) every so often and at the end of each run, when fsck must find the
+ * volume clean. Seeded and repeatable. Block sizes go round 512 bytes, 1 KiB and 4 KiB from run to run; writes
+ * of many sizes at many offsets, to many files in turn, fragment the files into the overflow tree.
  *
  *   model [-s seed] [-r runs] [-n ops] [-N node_shift]     (defaults: seed 1, 3 runs, 3000 ops, nodes 11-13)
  *
@@ -24,7 +26,11 @@ struct ment {
     uint16_t kind;
     uint8_t  live, n;
     uint8_t  name[255];
+    uint8_t *data;              /* a file's bytes: len of them, room for cap */
+    uint32_t len, cap;
 };
+
+#define DATA_MAX    (24UL << 20)    /* the files' bytes the model keeps at most: the volume never fills */
 
 static struct ment m[MAXE + 1];     /* m[0] the root */
 static int nm;
@@ -37,7 +43,10 @@ static struct oofs v;
 static uint64_t rng;
 static unsigned long step, fails, seed_now;
 static unsigned long st_ok[4], st_err[4], st_depth, st_live;     /* create, remove, rename, lookup */
-static int ns_now;
+static unsigned long st_write, st_read, st_trunc, st_bytes, st_over;
+static unsigned long data_total;
+static int ns_now, bs_now;
+static uint8_t io[600000], io2[600000 + 1200];  /* io2: a write read back with 600 bytes either side */
 
 static uint32_t rnd(uint32_t n)
 {
@@ -51,8 +60,8 @@ static void fail(const char *what, long a, long b)
 {
     fails++;
     if (fails <= 20)
-        fprintf(stderr, "model: seed %lu nodes %d step %lu: %s (%ld, %ld)\n", seed_now, 1 << ns_now, step, what,
-                a, b);
+        fprintf(stderr, "model: seed %lu nodes %d blocks %d step %lu: %s (%ld, %ld)\n", seed_now, 1 << ns_now,
+                1 << bs_now, step, what, a, b);
 }
 
 /* ---- the model's own rules ---- */
@@ -188,6 +197,38 @@ static void same(int i, const struct oofs_entry *e, const char *what)
         fail(what, (long)m[i].id, (long)e->id);
     if (m[i].kind == OOFS_KIND_FOLDER && (e->entries != m[i].entries || e->change != m[i].change))
         fail("a folder's entries or change counter", (long)e->entries, (long)m[i].entries);
+    if (m[i].kind == OOFS_KIND_FILE && e->data_length != m[i].len)
+        fail("a file's length", (long)e->data_length, (long)m[i].len);
+}
+
+/* A file's bytes, read back in pieces of random sizes, against the model's. */
+static void check_data(int i)
+{
+    struct oofs_file f;
+    uint32_t pos = 0, got, want;
+    int err = oofs_open(&v, m[i].id, &f);
+
+    if (err) {
+        fail("open", (long)m[i].id, err);
+        return;
+    }
+    if (f.length != m[i].len)
+        fail("open's length", (long)f.length, (long)m[i].len);
+    while (pos <= m[i].len) {
+        want = 1 + rnd(rnd(4) ? 70000 : sizeof io - 1);
+        err = oofs_read(&v, &f, pos, io, want, &got);
+        if (err || got != (m[i].len - pos < want ? m[i].len - pos : want)) {
+            fail("read's count", err ? err : (long)got, (long)pos);
+            return;
+        }
+        if (got && memcmp(io, m[i].data + pos, got)) {
+            fail("read's bytes", (long)m[i].id, (long)pos);
+            return;
+        }
+        if (!got)
+            break;
+        pos += got;
+    }
 }
 
 static void check_one(int i)
@@ -242,6 +283,8 @@ static void check_all(void)
             check_one(i);
             if (m[i].kind == OOFS_KIND_FOLDER)
                 check_listing(i);
+            else
+                check_data(i);
         }
     if (v.hdr.next_id != m_next_id || v.hdr.change != m_change || v.hdr.file_count != m_files
         || v.hdr.folder_count != m_folders)
@@ -363,6 +406,10 @@ static void op_remove(void)
     if (err)
         return;
     m[i].live = 0;
+    data_total -= m[i].len;
+    free(m[i].data);
+    m[i].data = 0;
+    m[i].len = m[i].cap = 0;
     f = find_id(parent);
     m[f].entries--;
     m[f].change++;
@@ -497,6 +544,156 @@ static void op_lookup(void)
         same(i, &e, "resolve");
 }
 
+/* ---- a file's bytes ---- */
+
+static int rand_file(void)
+{
+    int i, tries;
+
+    for (tries = 0; tries < 40; tries++) {
+        i = 1 + (int)rnd((uint32_t)(nm > 1 ? nm - 1 : 1));
+        if (i < nm && m[i].live && m[i].kind == OOFS_KIND_FILE)
+            return i;
+    }
+    return -1;
+}
+
+static void room(int i, uint32_t n)
+{
+    uint32_t c = m[i].cap ? m[i].cap : 4096;
+
+    if (n <= m[i].cap)
+        return;
+    while (c < n)
+        c *= 2;
+    m[i].data = realloc(m[i].data, c);
+    if (!m[i].data)
+        abort();
+    memset(m[i].data + m[i].cap, 0, c - m[i].cap);
+    m[i].cap = c;
+}
+
+/* A size: mostly small, some a few blocks, a few large. */
+static uint32_t rand_size(void)
+{
+    uint32_t r = rnd(100);
+
+    if (r < 55)
+        return rnd(2000);
+    if (r < 90)
+        return rnd(20000);
+    return rnd(sizeof io);
+}
+
+static void op_write(void)
+{
+    struct oofs_file f;
+    uint32_t off, n, done, k, want;
+    int i = rand_file(), err, where = (int)rnd(10);
+
+    if (i < 0)
+        return;
+    n = rand_size();
+    if (where < 5)
+        off = m[i].len;                         /* an append */
+    else if (where < 8)
+        off = m[i].len ? rnd(m[i].len) : 0;     /* over what is there, maybe past */
+    else
+        off = m[i].len + rnd(rnd(2) ? 3000 : 100000);   /* past the end: a gap of zeros */
+    if (data_total + (off + n > m[i].len ? off + n - m[i].len : 0) > DATA_MAX)
+        return;
+    for (k = 0; k < n; k++)
+        io[k] = (uint8_t)(rng >> (k & 31)) ^ (uint8_t)k;
+    err = oofs_open(&v, m[i].id, &f);
+    if (!err)
+        err = oofs_write(&v, &f, off, io, n, &done);
+    st_write++;
+    if (err || done != n) {
+        fail("write", err ? err : (long)done, (long)n);
+        return;
+    }
+    if (n && off + n > m[i].len) {
+        room(i, off + n);
+        memset(m[i].data + m[i].len, 0, off - (off > m[i].len ? m[i].len : off));
+        data_total += off + n - m[i].len;
+        m[i].len = off + n;
+    }
+    memcpy(m[i].data + off, io, n);
+    st_bytes += n;
+    if (n) {
+        m[find_id(m[i].parent)].change++;
+        m_change++;
+    }
+    if (f.length != m[i].len)
+        fail("write's length", (long)f.length, (long)m[i].len);
+    /* the bytes just written, and either side of them */
+    k = off > 600 ? off - 600 : 0;
+    err = oofs_read(&v, &f, k, io2, n + 1200, &done);
+    want = k < m[i].len ? (m[i].len - k < n + 1200 ? m[i].len - k : n + 1200) : 0;
+    if (err || done != want || memcmp(io2, m[i].data + k, done))
+        fail("read after write", err ? err : (long)done, (long)off);
+    check_one(i);
+}
+
+static void op_read(void)
+{
+    struct oofs_file f;
+    uint32_t off, n, got, want;
+    int i = rand_file(), err;
+
+    if (i < 0)
+        return;
+    off = rnd(m[i].len + 2000);
+    n = rand_size();
+    err = oofs_open(&v, m[i].id, &f);
+    if (!err)
+        err = oofs_read(&v, &f, off, io, n, &got);
+    st_read++;
+    want = off < m[i].len ? (m[i].len - off < n ? m[i].len - off : n) : 0;
+    if (err || got != want || (got && memcmp(io, m[i].data + off, got)))
+        fail("read", err ? err : (long)got, (long)want);
+}
+
+static void op_truncate(void)
+{
+    struct oofs_file f;
+    uint32_t to;
+    int i = rand_file(), err;
+
+    if (i < 0)
+        return;
+    switch (rnd(4)) {
+    case 0: to = 0; break;
+    case 1: to = m[i].len + rand_size(); break;
+    default: to = m[i].len ? rnd(m[i].len) : rand_size(); break;
+    }
+    if (to > m[i].len && data_total + (to - m[i].len) > DATA_MAX)
+        return;
+    err = oofs_open(&v, m[i].id, &f);
+    if (!err)
+        err = oofs_truncate(&v, &f, to);
+    st_trunc++;
+    if (err) {
+        fail("truncate", err, (long)to);
+        return;
+    }
+    if (to != m[i].len) {
+        if (to > m[i].len) {
+            room(i, to);
+            memset(m[i].data + m[i].len, 0, to - m[i].len);
+            data_total += to - m[i].len;
+        } else {
+            data_total -= m[i].len - to;
+        }
+        m[i].len = to;
+        m[find_id(m[i].parent)].change++;
+        m_change++;
+    }
+    if (f.length != to)
+        fail("truncate's length", (long)f.length, (long)to);
+    check_one(i);
+}
+
 /* ---- a run ---- */
 
 static void run(unsigned long seed, int ns, unsigned long ops)
@@ -512,8 +709,9 @@ static void run(unsigned long seed, int ns, unsigned long ops)
     memset(ram.data, 0, (size_t)SECTORS * 512);
     oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
     memset(&o, 0, sizeof o);
-    o.total_blocks = SECTORS / 2;
-    o.block_shift = 10;
+    bs_now = seed % 3 == 0 ? 9 : seed % 3 == 1 ? 10 : 12;
+    o.total_blocks = SECTORS >> (bs_now - 9);
+    o.block_shift = (uint8_t)bs_now;
     o.node_shift = (uint8_t)ns;
     o.log_nodes = 16;
     o.name = (const uint8_t *)"Model";
@@ -522,7 +720,10 @@ static void run(unsigned long seed, int ns, unsigned long ops)
         fail("mkfs and mount", 0, 0);
         return;
     }
+    for (r = 0; r < (uint32_t)MAXE + 1; r++)
+        free(m[r].data);
     memset(m, 0, sizeof m);
+    data_total = 0;
     m[0].id = OOFS_ID_ROOT;
     m[0].kind = OOFS_KIND_FOLDER;
     m[0].live = 1;
@@ -533,18 +734,26 @@ static void run(unsigned long seed, int ns, unsigned long ops)
     m_files = m_folders = 0;
     for (step = 0; step < ops; step++) {
         r = rnd(100);
-        if (r < 40)
+        if (r < 28)
             op_create();
-        else if (r < 60)
+        else if (r < 40)
             op_remove();
-        else if (r < 80)
+        else if (r < 50)
             op_rename();
-        else if (r < 95)
+        else if (r < 58)
             op_lookup();
-        else
+        else if (r < 60)
             check_listing(rand_folder());
+        else if (r < 82)
+            op_write();
+        else if (r < 92)
+            op_read();
+        else
+            op_truncate();
         if (v.cat.depth > st_depth)
             st_depth = v.cat.depth;
+        if (v.ext.records > st_over)
+            st_over = v.ext.records;
         if (step % 500 == 499)
             check_all();
         if (step % 1500 == 1499)
@@ -589,5 +798,7 @@ int main(int argc, char **argv)
            ops, seed, fails);
     printf("model: create %lu ok %lu refused, remove %lu/%lu, rename %lu/%lu; deepest catalog %lu; %lu entries left\n",
            st_ok[0], st_err[0], st_ok[1], st_err[1], st_ok[2], st_err[2], st_depth, st_live);
+    printf("model: %lu writes (%lu MiB), %lu reads, %lu truncates; most overflow records at once %lu\n", st_write,
+           st_bytes >> 20, st_read, st_trunc, st_over);
     return fails != 0;
 }

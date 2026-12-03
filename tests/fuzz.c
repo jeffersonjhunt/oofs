@@ -2,15 +2,18 @@
  * isn't installed here; the design asks for one or the other, and this does their job for these targets).
  *
  * Seed volumes are made in memory with the library: 2, 4 and 8 KiB nodes, block sizes from 512 bytes to 4 KiB,
- * catalogs of nested folders and files with names short and long (a deep tree at 2 KiB), an empty volume, and one
- * with records in the extents tree. Each iteration takes a seed, damages it (bits, bytes, 16- and 32-bit fields
- * set to telling values, runs copied or zeroed), mostly in the catalog's nodes, the rest in the extents tree, the
- * headers (their CRC usually made good again, so the damage reaches what is behind them) and the bitmap, then:
+ * catalogs of nested folders and files with names short and long (a deep tree at 2 KiB), an empty volume, and
+ * files with data, some fragmented into the extents tree (two seeds hold overflow records, one of them with a
+ * catalog grown past the header's 8 extents). Each iteration takes a seed, damages it (bits, bytes, 16- and 32-bit
+ * fields set to telling values, block numbers near the volume's, runs copied or zeroed), mostly in the catalog's
+ * nodes (where the records' extents are), the rest in the extents tree (the overflow records), the headers (their
+ * CRC usually made good again, so the damage reaches what is behind them) and the bitmap, then:
  *
  *   - fsck without repairs (oofs_check);
- *   - mount read-only, and walk everything: readdir of every folder reached, each entry by ID, by name and by path;
- *   - fsck with repairs, and fsck again;
- *   - mount read-write, a few creates, renames and removes, unmount, fsck.
+ *   - mount read-only, and walk everything: readdir of every folder reached, each entry by ID, by name and by path,
+ *     and each file's bytes read;
+ *   - mount read-write, a few creates, renames and removes, writes, reads and truncates, unmount, fsck;
+ *   - fsck with repairs, and fsck again.
  *
  * A bad volume must be refused or reported, never crash (run it in the sanitizer build) or hang (a 10-second alarm
  * an iteration). And where the first fsck finds nothing wrong, the library must keep it so: no call may fail with
@@ -30,7 +33,7 @@
 #include "oofs_int.h"
 #include "oofs_host.h"
 
-#define NSEEDS      6
+#define NSEEDS      8
 #define MAXREG      24
 
 struct region { uint32_t off, len; };       /* bytes of the image */
@@ -41,6 +44,7 @@ struct seed {
     struct region cat[MAXREG], ext[MAXREG], other[4];
     int ncat, next, nother;
     uint16_t N;
+    uint8_t  bs9;               /* block_shift - 9 */
     uint32_t cat_nodes;
 };
 
@@ -105,12 +109,38 @@ static void regions(struct seed *s, const struct oofs_extent *e, uint8_t bs, str
     (void)s;
 }
 
+static uint8_t data[70000];
+
+/* Files with data: nfiles of them in the root, written in turns of a block or so, so that each is fragmented
+ * (past 3 extents, into the extents tree) when frag is set, else written whole. */
+static void add_files(int nfiles, int frag)
+{
+    struct oofs_entry e;
+    struct oofs_file f;
+    uint8_t name[16];
+    uint32_t ids[8], done, B = 1UL << v.hdr.block_shift;
+    int i, k;
+
+    for (i = 0; i < nfiles && i < 8; i++) {
+        memcpy(name, "data-0", 6);
+        name[5] = (uint8_t)('0' + i);
+        if (oofs_create(&v, OOFS_ID_ROOT, name, 6, OOFS_KIND_FILE, &e))
+            abort();
+        ids[i] = e.id;
+    }
+    for (k = 0; k < (frag ? 14 : 1); k++)
+        for (i = 0; i < nfiles && i < 8; i++)
+            if (oofs_open(&v, ids[i], &f) || oofs_write(&v, &f, f.length, data, frag ? B : 3000 + 977 * (uint32_t)i,
+                                                        &done))
+                abort();
+}
+
 static void make_seed(struct seed *s, uint32_t sectors, uint8_t bs, uint8_t ns, int entries, int longnames,
-                      int extrecs)
+                      int files)
 {
     struct oofs_mkfs_opts o;
     struct oofs_entry e;
-    uint8_t name[255], rec[74];
+    uint8_t name[255];
     uint32_t folders[16], nf = 1;
     int i;
 
@@ -134,18 +164,12 @@ static void make_seed(struct seed *s, uint32_t sectors, uint8_t bs, uint8_t ns, 
         if (kind == OOFS_KIND_FOLDER && nf < 16)
             folders[nf++] = e.id;
     }
-    for (i = 0; i < extrecs; i++) {
-        memset(rec, 0, sizeof rec);
-        oofs_put32le(rec, 16 + (uint32_t)i / 4);
-        oofs_put32le(rec + 6, (uint32_t)i % 4 * 3);
-        oofs_put32le(rec + 10, 100 + (uint32_t)i);
-        oofs_put32le(rec + 14, 1);
-        if (oofs_bt_insert(&v, &v.ext, rec, 74))
-            abort();
-    }
+    if (files)
+        add_files(files > 0 ? files : -files, files < 0);
     if (oofs_unmount(&v))
         abort();
     s->sectors = sectors;
+    s->bs9 = (uint8_t)(bs - 9);
     s->N = (uint16_t)(1u << ns);
     s->cat_nodes = v.cat.nodes;
     s->img = malloc((size_t)sectors * 512);
@@ -161,6 +185,44 @@ static void make_seed(struct seed *s, uint32_t sectors, uint8_t bs, uint8_t ns, 
     s->other[2].off = v.hdr.bitmap_start << bs;              /* the bitmap */
     s->other[2].len = v.hdr.bitmap_blocks << bs;
     s->nother = 3;
+}
+
+/* A 1 KiB-block volume of 2 KiB nodes whose catalog grew past the header's 8 extents into the extents tree: a
+ * fragmented file written between the catalog's growths keeps them apart. */
+static void make_catalog_seed(struct seed *s)
+{
+    uint8_t name[255];
+    uint32_t i;
+    struct oofs_entry e;
+    struct oofs_file f;
+    uint32_t done;
+
+    make_seed(s, 8192, 10, 11, 0, 0, 0);
+    free(s->img);
+    ram.dev.sectors = 8192;
+    oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
+    if (oofs_mount(&v, 0) || oofs_create(&v, OOFS_ID_ROOT, (const uint8_t *)"filler", 6, OOFS_KIND_FILE, &e))
+        abort();
+    for (i = 0; i < 2000; i++) {
+        uint32_t pos;
+        struct oofs_extent x[8];
+        if (oofs_ext_floor(&v, OOFS_ID_CATALOG, 0, OOFS_POS_LAST, &pos, x) == OOFS_OK && x[2].count)
+            break;                      /* the catalog's third extent past the header's 8 */
+        if (oofs_open(&v, e.id, &f) || oofs_write(&v, &f, f.length, data, 1024, &done))
+            abort();
+        if (oofs_create(&v, OOFS_ID_ROOT, name, mkname(name, i, 120), i % 5 ? OOFS_KIND_FILE : OOFS_KIND_FOLDER, 0))
+            abort();
+    }
+    if (i == 2000 || oofs_unmount(&v))
+        abort();
+    s->cat_nodes = v.cat.nodes;
+    s->img = malloc((size_t)8192 * 512);
+    if (!s->img)
+        abort();
+    memcpy(s->img, ram.data, (size_t)8192 * 512);
+    s->ncat = s->next = 0;
+    regions(s, v.hdr.catalog_extents, 10, s->cat, &s->ncat);
+    regions(s, v.hdr.extents_extents, 10, s->ext, &s->next);
 }
 
 /* ---- damage ---- */
@@ -183,7 +245,7 @@ static uint32_t pick(const struct region *r, int n)
 
 static void mutate(const struct seed *s, uint8_t *img)
 {
-    static const uint32_t u32s[] = { 0, 1, 2, 3, 4, 15, 16, 17, 0x7FFFFFFFUL, 0xFFFFFFFFUL, 0x80000000UL };
+    static const uint32_t u32s[] = { 0, 1, 2, 3, 4, 15, 16, 17, 0x7FFFFFFFUL, 0xFFFFFFFFUL, 0x80000000UL, 0 };
     uint32_t where, size = s->sectors * 512, k = rnd(100), x, len;
     uint16_t u16s[] = { 0, 1, 2, 6, 16, 80, 0xFFFF, 0x8000, 0 };
     int region = (int)k;
@@ -223,7 +285,13 @@ static void mutate(const struct seed *s, uint8_t *img)
     case 4:
         where &= ~3u;
         if (where + 4 <= size) {
-            x = rnd(3) ? u32s[rnd(sizeof u32s / sizeof u32s[0])] : rnd(s->cat_nodes + 3);
+            uint32_t blocks = s->sectors >> s->bs9;
+            switch (rnd(4)) {
+            case 0: x = u32s[rnd(sizeof u32s / sizeof u32s[0] - 1)]; break;
+            case 1: x = rnd(s->cat_nodes + 3); break;
+            case 2: x = rnd(blocks + 2); break;                     /* a block number, near the volume's */
+            default: x = oofs_get32le(img + where) + rnd(5) - 2; break;   /* a length or count nudged */
+            }
             oofs_put32le(img + where, x);
         }
         break;
@@ -254,6 +322,16 @@ static void mutate(const struct seed *s, uint8_t *img)
 
 /* ---- the targets ---- */
 
+static void read_file(uint32_t id)
+{
+    static uint8_t b[70000];
+    struct oofs_file f;
+    uint32_t got;
+
+    if (oofs_open(&v, id, &f) == OOFS_OK)
+        oofs_read(&v, &f, rnd(2) ? 0 : rnd(f.length + 1), b, 1 + rnd(sizeof b - 1), &got);
+}
+
 static void walk_all(void)
 {
     static uint32_t stack[256];
@@ -272,6 +350,8 @@ static void walk_all(void)
             path[0] = '/';
             memcpy(path + 1, e.name, e.name_length);
             oofs_resolve(&v, path, (uint16_t)(e.name_length + 1), &g);
+            if (e.kind == OOFS_KIND_FILE)
+                read_file(e.id);
             if (e.kind == OOFS_KIND_FOLDER && sp < 256)
                 stack[sp++] = e.id;
             err = oofs_readdir(&v, f, &e, &e);
@@ -287,8 +367,32 @@ static int changes(int strict)
     int i, err, bad = 0;
     uint16_t n;
 
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 10; i++) {
+        struct oofs_file f;
+        uint32_t done, id = rnd(2) ? 16 + rnd(40) : 16 + rnd(200);
         n = mkname(name, 1000 + rnd(50), (uint16_t)(1 + rnd(rnd(4) ? 20 : 250)));
+        if (rnd(2)) {
+            /* a file's bytes: written, read, truncated */
+            err = oofs_open(&v, id, &f);
+            if (!err) {
+                switch (rnd(4)) {
+                case 0:
+                    err = oofs_write(&v, &f, rnd(2) ? f.length : rnd(f.length + 9000), data, rnd(sizeof data), &done);
+                    break;
+                case 1:
+                    err = oofs_truncate(&v, &f, rnd(2) ? rnd(f.length + 1) : f.length + rnd(20000));
+                    break;
+                default:
+                    err = oofs_read(&v, &f, rnd(f.length + 1), data, rnd(sizeof data), &done);
+                    break;
+                }
+            }
+            if (strict && (err == OOFS_ECORRUPT || err == OOFS_EIO)) {
+                finding("a file call failed on a volume fsck found clean", err);
+                bad = 1;
+            }
+            continue;
+        }
         switch (rnd(4)) {
         case 0:
         case 1:
@@ -395,8 +499,10 @@ int main(int argc, char **argv)
     make_seed(&seeds[1], 2048, 9, 12, 30, 0, 0);        /* 1 MiB, 512-byte blocks */
     make_seed(&seeds[2], 8192, 12, 13, 120, 1, 0);      /* 4 MiB, 4 KiB blocks, 8 KiB nodes */
     make_seed(&seeds[3], 2048, 10, 12, 0, 0, 0);        /* a new volume */
-    make_seed(&seeds[4], 4096, 10, 11, 25, 0, 120);     /* records in the extents tree */
-    make_seed(&seeds[5], 4096, 11, 11, 60, 0, 0);       /* 2 KiB blocks, short names */
+    make_seed(&seeds[4], 4096, 10, 11, 25, 0, -4);      /* four fragmented files: overflow records */
+    make_seed(&seeds[5], 4096, 11, 11, 60, 0, 5);       /* 2 KiB blocks, short names, files of data */
+    make_seed(&seeds[6], 8192, 9, 11, 150, 1, -3);      /* 512-byte blocks, fragmented files */
+    make_catalog_seed(&seeds[7]);                       /* a catalog past the header's 8 extents */
     signal(SIGALRM, on_alarm);
     start = time(0);
     rng = seed * 0x9E3779B97F4A7C15ULL + 1;

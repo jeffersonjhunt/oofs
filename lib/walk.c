@@ -10,7 +10,8 @@
  * nodes reached, the header node and the map nodes are exactly the map's 1s.
  *
  * The catalog's records, at the leaves: each record's form (kind, length, ID, name and case map, flags, dates,
- * reserved bytes), its thread (and each thread's record), every parent a folder, and each folder's entries. Two
+ * reserved bytes), its streams (own.c), its thread (and each thread's record), every parent a folder, and each
+ * folder's entries (with repair asked, a wrong one is noted and mended after the walk, in check.c). Two
  * node buffers: v->node holds the node walked, v->node2 a child or a search's leaf. v->rec keeps the last key seen;
  * v->crec a name decoded. */
 #include <string.h>
@@ -159,7 +160,13 @@ static void close_run(struct walk *w)
     }
     d = r + key_size(n);
     if (oofs_get32le(d + 72) != w->run_count) {
-        err(w, "folder %lu's entries field is wrong: it holds %lu records", w->run_parent, w->run_count);
+        if (w->c->repair) {
+            w->c->entries_bad++;        /* mended after the walk, if the volume is otherwise sound */
+            oofs_chk_info(w->c, "folder %lu's entries field is wrong: it holds %lu records", w->run_parent,
+                          w->run_count);
+        } else {
+            err(w, "folder %lu's entries field is wrong: it holds %lu records", w->run_parent, w->run_count);
+        }
         w->run_bad = 1;
     }
 }
@@ -223,14 +230,22 @@ static void check_own_thread(struct walk *w, const uint8_t *r, uint32_t id, uint
         err(w, "the record for %lu has no thread that names it (parent %lu)", id, oofs_get32le(r));
 }
 
-static int extents_zero(const uint8_t *p, int n)
+/* A record's streams (own.c): the attribute stream, and a file's data. */
+static OOFS_NOINLINE void check_streams(struct walk *w, const uint8_t *d, uint32_t id, uint16_t kind)
 {
+    struct oofs_extent e[3];
     int i;
 
-    for (i = 0; i < 8 * n; i++)
-        if (p[i])
-            return 0;
-    return 1;
+    e[0].start = oofs_get32le(d + 32);
+    e[0].count = oofs_get32le(d + 36);
+    oofs_chk_stream(w->c, id, OOFS_FORK_ATTR, e, 1, oofs_get32le(d + 28));
+    if (kind != OOFS_KIND_FILE)
+        return;
+    for (i = 0; i < 3; i++) {
+        e[i].start = oofs_get32le(d + 76 + 8 * i);
+        e[i].count = oofs_get32le(d + 80 + 8 * i);
+    }
+    oofs_chk_stream(w->c, id, OOFS_FORK_DATA, e, 3, oofs_get32le(d + 72));
 }
 
 static void check_entry(struct walk *w, const uint8_t *r, uint16_t len, uint16_t kind)
@@ -289,9 +304,7 @@ static void check_entry(struct walk *w, const uint8_t *r, uint16_t len, uint16_t
         if (date && !oofs_date_valid(date))
             err(w, "the record for %lu has a date that isn't one (%lu)", id, date);
     }
-    if (oofs_get32le(d + 28) || !extents_zero(d + 32, 1)
-        || (kind == OOFS_KIND_FILE && (oofs_get32le(d + 72) || !extents_zero(d + 76, 3))))
-        err(w, "the record for %lu has a stream: checking streams is F3's", id, 0);
+    check_streams(w, d, id, kind);
     if (kind == OOFS_KIND_FOLDER) {
         for (i = 80; i < 100; i++)
             if (d[i]) {
@@ -478,9 +491,16 @@ int oofs_walk_tree(struct oofs_chk *c, struct oofs_tree *t)
         close_run(&w);
         if (!w.saw_root)
             err(&w, "the catalog has no root folder record", 0, 0);
-        if (!w.run_bad && w.entries_sum != w.entries_records)
-            err(&w, "the folders' entries add to %lu; the catalog holds %lu entries", w.entries_sum,
-                w.entries_records);
+        if (!w.run_bad && w.entries_sum != w.entries_records) {
+            if (c->repair) {
+                c->entries_bad++;
+                oofs_chk_info(c, "the folders' entries add to %lu; the catalog holds %lu entries", w.entries_sum,
+                              w.entries_records);
+            } else {
+                err(&w, "the folders' entries add to %lu; the catalog holds %lu entries", w.entries_sum,
+                    w.entries_records);
+            }
+        }
         c->cat_walked = 1;
     }
     return OOFS_OK;

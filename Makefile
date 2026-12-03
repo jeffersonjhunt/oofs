@@ -28,7 +28,7 @@ HOST_SRC := $(wildcard host/*.c)
 LIB_OBJ  := $(LIB_SRC:%.c=$(B)/%.o)
 HOST_OBJ := $(HOST_SRC:%.c=$(B)/%.o)
 HDRS     := $(wildcard include/*.h host/*.h lib/*.h)
-TESTS    := unit btree model fuzz golden
+TESTS    := unit btree files model fuzz golden
 BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%)
 
 .PHONY: all bins test size clean
@@ -69,6 +69,8 @@ test: all
 	build/san/unit
 	build/rel/btree
 	build/san/btree
+	build/rel/files
+	build/san/files
 	build/san/model -r 2 -n 3000
 	build/san/fuzz -i 3000
 	python3 -I tests/test_tools.py --bin build/rel

@@ -144,6 +144,14 @@ B-tree's length is always its blocks × *B*, a multiple of *N*: node *k* is the 
 
 Where the extents are kept: the first in the catalog record (3 for the data, 1 for the attribute stream), or in the
 volume header for the two trees (8 each); after those, in the [extents overflow tree](#the-extents-overflow-tree).
+The extents tree itself has only the header's 8: it is never needed to find itself, so finding the catalog's
+overflow extents never goes round in a circle, and a change that would need its ninth extent fails (`ENOSPC`)
+([point 32](#open-in-version-0)).
+
+**No holes.** A stream has every one of its ⌈length / *B*⌉ blocks, so a write past the end, or a truncate that
+grows, writes zeros over the gap. The bytes past the length in the last block are read by nobody: a driver writes
+zeros there when it writes a block new to the stream, and zeroes them before a grow brings them inside the length
+([point 33](#open-in-version-0)).
 
 ## The allocation bitmap
 
@@ -583,7 +591,8 @@ the code does what each says:
 25. **`writer` on a new volume.** "Who last mounted it read-write": **recommend** that `mkfs.oofs` writes its own
     code (`OOFL`), so the field is never empty.
 
-***Raised at F2*** (the catalog), for the owner. F2 does what each recommends:
+***Raised at F2*** (the catalog), for the owner. F2 does what each recommends (point 26's catalog past 8 extents
+was F3's: [point 32](#open-in-version-0)):
 
 26. **Growing a tree.** The spec says a tree's length is its blocks and that the catalog's extents past 8 go in the
     extents tree, but not when or how a tree grows. **Recommend:** before a change, the driver makes sure the tree
@@ -626,3 +635,48 @@ the code does what each says:
     with `next_id` one past the highest ID in the catalog if the alternate's is lower, `free_blocks`,
     `file_count` and `folder_count` recounted, and `change` up by one. **Recommend: as built.**
 
+
+***Raised at F3*** (files), for the owner. F3 does what each recommends:
+
+32. **The catalog past the header's 8 extents, and the extents tree's 8** (point 26's "until F3"). **Recommend, as
+    F3 builds it:** when the catalog's growth needs a ninth extent, the extents tree is first given room for one
+    insert (its own growth can't then be taken from between the catalog's blocks), and the catalog's new run goes
+    in an overflow record under (2, stream 0, position), lengthening the last one's last extent where the blocks
+    meet, as a file's do. Finding a catalog node past the header's extents searches the extents tree, which never
+    needs the catalog: its extents are the header's 8 and no more, as this spec says, so a change that would need
+    its ninth fails with `ENOSPC`. To keep that limit away, the extents tree grows by at least its own size each
+    time, where the catalog grows by what it needs and at least 8 nodes: even if every growth lands apart, a new
+    volume's one-node extents tree reaches 576 nodes in its 8 extents, some 20,000 overflow records (160,000
+    extents) at 4 KiB nodes and 70% full. A volume fragmented past that needs a larger first extents tree from
+    `mkfs.oofs`, which version 0 can choose freely.
+33. **The bytes past a stream's length** are "undefined, and written as 0". **Recommend:** say what F3 does
+    ([extents and streams](#extents-and-streams), "No holes"): a reader never relies on them; a driver writes zeros
+    there when it writes a block new to the stream, and zeroes them before a write past the end or a growing
+    truncate brings them inside the length. Shrinking doesn't write them, so a truncate costs no data write; the
+    zeros come when they are needed.
+34. **A write on a full volume.** The spec doesn't say. **Recommend, as built:** a write that needs more blocks than
+    are free writes what fits, to the end of the last block it got, sets the length there and returns the bytes
+    written with `ENOSPC` (a short write, as POSIX's); a write that gets none changes nothing. A truncate that grows
+    is all or nothing. The file is consistent either way, and `fsck.oofs` finds it so.
+35. **What "the whole volume" is from F3 (points 24 and 30), and what `-y` repairs.** **Recommend, as built:** the
+    whole volume is the headers, both trees, the catalog's records, every stream (its extents in the record or the
+    header, its overflow records in order, its blocks exactly ⌈length / *B*⌉, every extent inside the volume),
+    every overflow record's owner, and the bitmap as exactly the union of what owns each block (the reserved
+    areas, the bitmap, the log, both trees, every stream), no block owned twice. Not checked: the log's contents
+    (undefined until F6), an attribute stream's items (F5's) and the bytes past a length. `-y` repairs, besides
+    F2's (the headers, the counts, `next_id`, CLEAN), and only when nothing else is wrong (so that what owns each
+    block is known): a folder's `entries`, counted again; an overflow record no stream owns, deleted; a bitmap bit
+    that nothing owns, cleared, and one that something owns, set; bits past the volume's end, cleared. A block
+    owned twice, a stream that disagrees with its length, a broken overflow chain are reported and left.
+36. **The order of a delete.** **Recommend, as built:** a file's record and thread go first, then its streams'
+    blocks and overflow records. A crash between leaves leaked blocks and orphan overflow records, which
+    `fsck.oofs -y` frees and deletes, never a record naming blocks that are free. F6's power-cut harness checks
+    this and the other orders.
+37. **Which dates and counters a stream's change moves.** "`modified`: the data's last change", and a folder's
+    counter moves when a listing's field of an entry (its lengths among them) changes. **Recommend, as built:** a
+    write or truncate that changes the data sets `modified`, clears `ARCHIVED`, and moves the parent folder's
+    `change` and the volume's `change` and `modified` (one catalog write for the parent each call: a sector cache
+    absorbs it); a change to the attribute stream does the same but for `modified`, which is the data's. A write of
+    no bytes, or a truncate to the length the file has, changes nothing. The access date's rule is the spec's:
+    written when `accessed` is older than `modified` (strictly: equal isn't older) or more than a day older than
+    now, and only on a read-write mount without `noatime`.

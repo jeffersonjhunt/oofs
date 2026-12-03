@@ -2,7 +2,10 @@
  * through its tree's extents, the tree's header record, the node map and its map nodes, and growing a tree.
  *
  * The header record and the map bits are changed a sector at a time through v->sec, so that neither needs a node
- * buffer: the header record is in node 0's first sector, and a map bit's sector is found from the node's number. */
+ * buffer: the header record is in node 0's first sector, and a map bit's sector is found from the node's number.
+ *
+ * A tree is a stream (stream.c): its nodes are found through the header's 8 extents and, for the catalog, its
+ * overflow records in the extents tree (ID 2), which are read a sector at a time without a node buffer. */
 #include <string.h>
 #include "oofs_int.h"
 
@@ -161,27 +164,40 @@ static struct oofs_extent *tree_extents_w(struct oofs *v, uint8_t tree, uint32_t
     return v->hdr.extents_extents;
 }
 
-int oofs_node_lba(const struct oofs *v, const struct oofs_tree *t, uint32_t k, uint32_t s, uint32_t *lba,
+/* A tree as a stream: the catalog (ID 2) with the header's 8 extents and the rest in the extents tree, or the
+ * extents tree (ID 3) with the header's 8 alone. */
+static void tree_stream(struct oofs *v, uint8_t tree, struct oofs_stream *st)
+{
+    uint32_t *length;
+
+    st->slot = tree_extents_w(v, tree, &length);
+    st->id = tree == OOFS_TREE_CATALOG ? OOFS_ID_CATALOG : OOFS_ID_EXTENTS;
+    st->blocks = *length >> v->hdr.block_shift;
+    st->fork = 0;
+    st->nslots = OOFS_HDR_EXTENTS;
+}
+
+int oofs_node_lba(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint32_t s, uint32_t *lba,
                   uint32_t *run)
 {
     uint8_t ss = v->hdr.block_shift - OOFS_SECTOR_SHIFT, ns = v->hdr.node_shift - OOFS_SECTOR_SHIFT;
-    uint32_t length, base = 0, len, sector, left = (1UL << ns) - s;
-    const struct oofs_extent *e = oofs_tree_extents(v, t->tree, &length);
-    int i;
+    uint32_t sector, left = (1UL << ns) - s, blk, brun, in;
+    struct oofs_stream st;
+    int err;
 
     if (k >= t->nodes)
         return OOFS_ECORRUPT;
     sector = (k << ns) + s;
-    for (i = 0; i < OOFS_HDR_EXTENTS && e[i].count; i++) {
-        len = e[i].count << ss;
-        if (sector - base < len) {
-            *lba = (e[i].start << ss) + (sector - base);
-            *run = len - (sector - base) < left ? len - (sector - base) : left;
-            return OOFS_OK;
-        }
-        base += len;
-    }
-    return OOFS_ECORRUPT;       /* past the header's extents: a catalog's overflow extents are F3's */
+    tree_stream(v, t->tree, &st);
+    err = oofs_stream_map(v, &st, sector >> ss, &blk, &brun);
+    if (err)
+        return err;
+    in = sector & ((1UL << ss) - 1);
+    *lba = (blk << ss) + in;
+    *run = (brun << ss) - in;
+    if (*run > left)
+        *run = left;
+    return OOFS_OK;
 }
 
 static int node_io(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t *buf, int write)
@@ -477,19 +493,46 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
     uint8_t bs = v->hdr.block_shift, ns = v->hdr.node_shift;
     uint32_t unit = ns > bs ? 1UL << (ns - bs) : 1;          /* blocks a unit: a node, or a block */
     uint32_t per = bs > ns ? 1UL << (bs - ns) : 1;           /* nodes a unit */
-    uint32_t units = (nodes + per - 1) / per, *length, start, got, old, c0, cn, b;
-    struct oofs_extent *e = tree_extents_w(v, t->tree, &length);
+    uint32_t units = (nodes + per - 1) / per, *length, start, got, old, c0, cn, b, end;
+    struct oofs_stream st;
+    uint8_t free_at = 1;
     int last, err;
 
     if (v->mounted != 2)
         return OOFS_EROFS;
-    for (last = OOFS_HDR_EXTENTS - 1; last >= 0 && !e[last].count; last--)
-        ;
-    if (last < 0)
+    tree_stream(v, t->tree, &st);
+    tree_extents_w(v, t->tree, &length);
+    if (!st.slot[0].count)
         return OOFS_ECORRUPT;
     if (units > (0xFFFFFFFFUL - *length) / ((uint32_t)unit << bs))
         return OOFS_ENOSPC;
-    err = oofs_bm_alloc(v, e[last].start + e[last].count, unit, units * unit, &start, &got);
+    if (t->tree == OOFS_TREE_CATALOG && st.slot[OOFS_HDR_EXTENTS - 1].count) {
+        /* the catalog's extents past the header's 8 are in the extents tree: room there first (point 32) */
+        err = oofs_tree_reserve(v, &v->ext, (uint32_t)v->ext.depth + 1);
+        if (err)
+            return err;
+    }
+    for (last = OOFS_HDR_EXTENTS - 1; !st.slot[last].count; last--)
+        ;
+    end = st.slot[last].start + st.slot[last].count;
+    if (st.slot[OOFS_HDR_EXTENTS - 1].count && st.blocks > 0) {
+        /* the last extent may be in the overflow tree: its end, mapped */
+        err = oofs_stream_map(v, &st, st.blocks - 1, &end, &b);
+        if (err)
+            return err;
+        end++;
+    }
+    /* as a stream's (stream.c, take): on from the end if the block there is free, else a run of all that is
+     * wanted, else the first run of a unit or more */
+    err = end < v->hdr.total_blocks ? oofs_bm_get(v, end, &free_at) : OOFS_OK;
+    if (err)
+        return err;
+    if (end < v->hdr.total_blocks && !free_at)
+        err = oofs_bm_alloc(v, end, unit, units * unit, &start, &got);
+    else
+        err = oofs_bm_alloc(v, end, units * unit, units * unit, &start, &got);
+    if (err == OOFS_ENOSPC && (free_at || units > 1))
+        err = oofs_bm_alloc(v, end, unit, units * unit, &start, &got);
     if (err)
         return err;
     if (got % unit) {
@@ -498,15 +541,11 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
             return err;
         got -= got % unit;
     }
-    if (start == e[last].start + e[last].count) {
-        e[last].count += got;
-    } else if (last + 1 < OOFS_HDR_EXTENTS) {
-        e[last + 1].start = start;
-        e[last + 1].count = got;
-    } else {
-        /* the header holds 8 extents; a catalog's further ones go in the extents tree, which is F3's */
-        err = oofs_bm_free(v, start, got);
-        return err ? err : OOFS_ENOSPC;
+    err = oofs_stream_add(v, &st, start, got);
+    if (err) {
+        /* the extents tree's 8 are all it has (or the overflow tree failed) */
+        b = (uint32_t)oofs_bm_free(v, start, got);
+        return b ? (int)b : err;
     }
     *length += got << bs;
     old = t->nodes;
@@ -544,14 +583,21 @@ int oofs_tree_grow(struct oofs *v, struct oofs_tree *t, uint32_t nodes)
 
 int oofs_tree_reserve(struct oofs *v, struct oofs_tree *t, uint32_t need)
 {
-    int err, tries = 0;
+    uint32_t want, was;
+    int err;
 
     while (t->free_nodes < need) {
-        if (++tries > 4)
-            return OOFS_ENOSPC;
-        err = oofs_tree_grow(v, t, need - t->free_nodes > GROW_MIN ? need - t->free_nodes : GROW_MIN);
+        want = need - t->free_nodes > GROW_MIN ? need - t->free_nodes : GROW_MIN;
+        /* the extents tree has only the header's 8 extents: it grows by its own size at least, so that they reach
+         * 2^8 times its first (point 32) */
+        if (t->tree == OOFS_TREE_EXTENTS && want < t->nodes)
+            want = t->nodes;
+        was = t->nodes;
+        err = oofs_tree_grow(v, t, want);
         if (err)
             return err;
+        if (t->nodes == was)
+            return OOFS_ENOSPC;     /* no progress: never, as a growth adds a unit at least */
     }
     return OOFS_OK;
 }

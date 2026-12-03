@@ -6,7 +6,10 @@
  * The B-tree (btree.c): search, insert, delete and replace, without recursion: a walk keeps its path in
  * v->path, one entry a height, at most OOFS_MAX_DEPTH.
  * The catalog's record builders (catalog.c), which mkfs uses for the new volume's root leaf.
- * fsck's walk of the trees and the catalog (walk.c). */
+ * fsck's walk of the trees and the catalog (walk.c).
+ * Streams (stream.c): a stream's blocks found, grown and shrunk through its record's (or the header's) extents and
+ * the extents overflow tree, and its bytes read, written and zeroed. Files (file.c). fsck's streams, overflow
+ * records and bitmap (own.c). */
 #ifndef OOFS_INT_H
 #define OOFS_INT_H
 
@@ -51,7 +54,7 @@ int oofs_tree_load(struct oofs *v, uint8_t tree, struct oofs_tree *t, const char
 /* Write the tree's header record if it changed (the first sector of node 0). */
 int oofs_tree_flush(struct oofs *v, struct oofs_tree *t);
 /* The LBA of sector s of node k, and how many sectors from there are contiguous in the node. */
-int oofs_node_lba(const struct oofs *v, const struct oofs_tree *t, uint32_t k, uint32_t s, uint32_t *lba,
+int oofs_node_lba(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint32_t s, uint32_t *lba,
                   uint32_t *run);
 int oofs_node_read(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t *buf);
 int oofs_node_write(struct oofs *v, const struct oofs_tree *t, uint32_t k, const uint8_t *buf);
@@ -102,16 +105,77 @@ uint16_t oofs_cat_record(uint8_t *r, uint32_t parent, const uint8_t *name, uint8
 uint16_t oofs_cat_thread(uint8_t *r, uint32_t id, uint16_t target_kind, uint32_t parent, const uint8_t *kn,
                          uint8_t n);
 
-/* ---- fsck's findings (check.c, walk.c) ---- */
+/* ---- Streams (stream.c) ---- */
+/* A stream in hand: its owner and fork, its blocks, and the extents its record (or the header) holds. The
+ * catalog is id 2 with the header's 8; the extents tree, id 3, has the header's 8 and no overflow. */
+struct oofs_stream {
+    uint32_t id;
+    uint32_t blocks;
+    struct oofs_extent *slot;
+    uint8_t  fork, nslots;
+};
+#define OOFS_POS_LAST 0xFFFFFFFFUL      /* a position past every stream's last */
+
+/* The blocks a length needs: ceil(length / B). */
+uint32_t oofs_len_blocks(const struct oofs *v, uint32_t length);
+/* Forget the overflow record and extents-tree sector in hand (the extents tree changed, or a new volume). */
+void oofs_xc_forget(struct oofs *v);
+/* The overflow record of (id, fork) with the greatest position <= pos, read a sector at a time: 0 with its
+ * position in *rpos and its extents in e (8), OOFS_ENOENT if (id, fork) has none there, or OOFS_ECORRUPT. */
+int oofs_ext_floor(struct oofs *v, uint32_t id, uint8_t fork, uint32_t pos, uint32_t *rpos, struct oofs_extent *e);
+/* Stream block b: the volume block and the blocks contiguous from it in the stream. */
+int oofs_stream_map(struct oofs *v, const struct oofs_stream *s, uint32_t b, uint32_t *blk, uint32_t *run);
+/* Grow the stream to nb blocks, from the bitmap near its last extent. OOFS_ENOSPC leaves it grown as far as it
+ * got (s->blocks). The record's (or header's) extents change in s->slot; the caller writes them. */
+int oofs_stream_grow(struct oofs *v, struct oofs_stream *s, uint32_t nb);
+/* Add the run start, count (taken from the bitmap) at the stream's end: its last extent lengthened if they meet,
+ * else a new extent in the record or in an overflow record. */
+int oofs_stream_add(struct oofs *v, struct oofs_stream *s, uint32_t start, uint32_t count);
+/* Shrink the stream to nb blocks: the blocks past freed, overflow records past deleted or cut. */
+int oofs_stream_trim(struct oofs *v, struct oofs_stream *s, uint32_t nb);
+/* The stream's bytes: read n at pos into buf (OOFS_IO_READ), write them (OOFS_IO_WRITE: a sector written in
+ * part keeps its other bytes up to limit and zeroes those from limit), or zero them (OOFS_IO_ZERO; buf unused). */
+#define OOFS_IO_READ  0
+#define OOFS_IO_WRITE 1
+#define OOFS_IO_ZERO  2
+int oofs_stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, uint32_t n, uint8_t *buf,
+                   uint8_t mode, uint32_t limit);
+
+/* ---- The catalog, for files (catalog.c) ---- */
+/* The record of id, through its thread: left in v->node (v->path[0]), *rec its bytes and *data its fields. */
+int oofs_cat_find(struct oofs *v, uint32_t id, uint8_t **rec, uint8_t **data);
+/* Folder id's change counter up by one (a listing's field of an entry changed). */
+int oofs_cat_bump(struct oofs *v, uint32_t id);
+/* Free both streams of a record whose fields were at d (copied first: the record is gone). */
+int oofs_free_streams(struct oofs *v, uint32_t id, uint16_t kind, const uint8_t *d);
+
+/* ---- fsck's findings (check.c, walk.c, own.c) ---- */
 struct oofs_chk {
     struct oofs *v;
     oofs_report_fn report;
     void *user;
     struct oofs_check_result *r;
+    uint8_t  repair;                /* OOFS_CHK_REPAIR given */
     /* what the walk found */
     uint32_t max_id, files, folders;
+    uint32_t claimed;               /* overflow records on a stream's chain */
+    uint32_t entries_bad;           /* folders' entries found wrong, with repair asked: mended after the walk */
     uint8_t  cat_walked;            /* the catalog was walked to its end */
 };
+void oofs_chk_fixed(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b);
+/* A stream's extents (n in e, from its record or the header) against its length and the volume, then its
+ * overflow records in order: errors reported, the records on its chain counted in c->claimed. what names it
+ * ("file %lu's data", with id). */
+void oofs_chk_stream(struct oofs_chk *c, uint32_t id, uint8_t fork, const struct oofs_extent *e, uint8_t n,
+                     uint32_t length);
+/* The extents tree's records: their owner (orphans reported, or with repair and trusted deleted), and those owned
+ * but on no stream's chain. */
+int oofs_chk_overflow(struct oofs_chk *c, uint8_t trusted);
+/* Each folder's entries counted again and set (repair, after a walk found some wrong). */
+int oofs_chk_mend_entries(struct oofs_chk *c);
+/* The bitmap against what owns each block: the reserved areas, both trees, every stream; doubly owned blocks
+ * reported; with repair (and trusted), stray bits cleared and missing ones set. The free blocks in *zeros. */
+int oofs_chk_bitmap(struct oofs_chk *c, uint8_t trusted, uint32_t *zeros);
 void oofs_chk_info(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b);
 void oofs_chk_error(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b);
 /* Walk a tree (its header node checked by oofs_tree_load): the map and map nodes, every node at every height,
