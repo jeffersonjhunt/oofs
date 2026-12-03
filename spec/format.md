@@ -554,3 +554,29 @@ above states each as a rule.
     class (`TEXT`, `IMAG`, `SOND`, `MOVI`, `ARCH`, `EXEC`, `DOCU`, `DATA`), so that a manifest's `OPENWITH` can name
     a class and the Finder can draw a generic icon by class. It lives in the desktop database, never in the catalog
     record. **Recommend: as stated, settled at F5 with the manifest.**
+
+***Raised at F1*** (`liboofs`'s base, `mkfs.oofs`, `fsck.oofs`), for the owner. F1 does what each recommends:
+
+19. **"Tiny test volumes" and the log.** The log is 32 nodes, at least 16, and 0 "only on tiny test volumes",
+    which aren't defined. **Recommend:** `mkfs.oofs` makes 32 nodes, or 16 when 32 would take more than an eighth
+    of the volume, or none when 16 would; `-l` overrides. A non-zero `log_blocks` under 16 nodes' worth is refused
+    at mount, and the mount checks above should say so (they omit it).
+20. **Finding the alternate when the volume is shorter than its device.** The search rounds the device's end down
+    to each *B*, so it misses an alternate when the volume stops short of the device by a block or more. **Recommend:**
+    until the partition map says where a volume ends, a volume fills its device (`mkfs.oofs` takes no `-s` for a block
+    device, and sizes an image file to the volume); and a copy found by the search counts only if its own
+    `total_blocks` × *B* ends where it was found (F1 checks this).
+21. **2 TiB.** The block devices take a 32-bit sector number (the design's), so a volume is at most 2^32 − 1 sectors
+    whatever its *B*, though the header could name 2^32 − 1 blocks of 64 KiB. **Recommend:** say so here: a volume's
+    length is at most 2^32 − 1 sectors of 512 bytes; the header check refuses more.
+22. **Mounting a volume without CLEAN.** The spec doesn't say. **Recommend:** a driver mounts it (read-write too,
+    unless DAMAGED or LOCKED), recounting `free_blocks` from the bitmap, until F6's harness says what more a crash
+    needs; `fsck.oofs` reports it.
+23. **Restoring the primary from the alternate.** The alternate's `next_id` may lag, and reusing an ID breaks
+    point 9. **Recommend:** `fsck.oofs` restores the primary only once it reads the catalog (F2), taking `next_id`
+    above every ID found and recounting the counters; F1 reads through the alternate and reports.
+24. **When `fsck.oofs` sets CLEAN and `checked`.** Only once it checks the whole volume (the catalog's records and
+    every stream's extents, F2-F3). **Recommend:** until then it neither sets CLEAN nor writes `checked`, so a volume
+    left without CLEAN stays an error for F1's `fsck.oofs`, and a read-write mount and clean unmount clears it.
+25. **`writer` on a new volume.** "Who last mounted it read-write": **recommend** that `mkfs.oofs` writes its own
+    code (`OOFL`), so the field is never empty.
