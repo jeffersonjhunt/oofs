@@ -1,6 +1,6 @@
 # OOFS's registry: types, creators, classes and extensions
 
-***Proposed*** (format version 0; [format.md, open points 17 and 18](format.md#open-in-version-0)). The owner's
+***Decided*** (decided by the owner on 2026-12-03 as recommended; format version 0; [format.md, points 17 and 18](format.md#open-in-version-0)). The owner's
 settled points it rests on (2026-12-03): types and creators are four bytes; a document opens with its creator, else
 its type's owner (the application whose manifest declares it a DOCTYPE), else an application whose manifest lists
 it under OPENWITH; and an extension only gives a type to a file that arrives without one.
@@ -36,7 +36,7 @@ assigns codes; `oofs settype` and the FUSE driver's `user.oofs.type` warn on a c
    that isn't its first character (`.profile` has none): 1-8 ASCII letters and digits.
 3. **Otherwise** `BINA`, data of no known type.
 
-***Proposed at F5*** ([format.md, point 42](format.md#open-in-version-0)): a rename that changes the extension gives
+***Decided at F5*** (decided by the owner on 2026-12-03 as recommended; [format.md, point 42](format.md#open-in-version-0)): a rename that changes the extension gives
 the new extension's type only while the file's type and creator are still the ones its old name's extension gave
 (`BINA` and none, for a name without one): a file saved through a temporary name (`x.tmp`, renamed to `x.txt`) gets
 `TEXT`, as it would have arriving under its own name. A type or creator anyone set is never changed by a rename:
@@ -84,7 +84,7 @@ kept in upper case.
 
 ## The class table
 
-***Proposed, settled at F5 with the manifest.*** Each type has exactly one class, a four-character code of the
+***Decided at F5*** (decided by the owner on 2026-12-03 as recommended). Each type has exactly one class, a four-character code of the
 registry's. A class lets a manifest's `OPENWITH` name a whole kind ("opens any picture": `OPENWITH = class:IMAG`,
 say, its syntax F5's) and lets the Finder draw a generic icon for a type it has no icon for. The table lives in the
 desktop database, built from the registry; it is never in the catalog record, which keeps only the type.

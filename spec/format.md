@@ -370,7 +370,7 @@ after the last item's pad (`attr_length` = 8 + Σ(8 + *L* rounded up to even)). 
 letter are OOFS's to assign (`ICON` a custom icon, `CMNT` a comment, `PREV` a preview), others the applications'
 ([point 16](#decided-at-f0)).
 
-***Proposed at F5*** ([points 40, 41 and 43](#open-in-version-0)), as built:
+***Decided at F5*** ([points 40, 41 and 43](#open-in-version-0)), decided by the owner on 2026-12-03 as recommended:
 
 - **Limits.** An item's value is at most 65,536 bytes (*L* ≤ 65,536: Linux's largest extended attribute), and a
   stream holds at most 65,535 items (its `u16` count). A reader refuses a stream that breaks any rule above, and
@@ -412,7 +412,7 @@ attribute stream's item `BKUP`, 4 bytes, a date, on the files a backup tool has 
 `char[4]` each: four bytes, compared as a `u32` for equality only. Four 0 bytes or four spaces mean none; a driver
 writes 0s. The driver keeps any four bytes as they are.
 
-***Proposed ([open point 17](#open-in-version-0)):*** who assigns the codes is [registry.md](registry.md)'s rule. A
+***Decided ([point 17](#open-in-version-0)):*** who assigns the codes is [registry.md](registry.md)'s rule. A
 code that holds an upper-case letter is assigned only by the registry, [`registry.txt`](registry.txt); a code with
 none (all lower case, `mydb`) is free for private use and never registered. A code is printable ASCII, with no
 leading space, padded with spaces at its end (`ZIP `). The registry's extension table gives a type (`.COM` to
@@ -575,13 +575,13 @@ above states each as a rule.
 
 ## Open in version 0
 
-***Proposed,*** for the owner:
+***Decided at F5*** (decided by the owner on 2026-12-03 as recommended):
 
 17. **The registry and its rule** ([registry.md](registry.md)): a type, creator or class code holding an
     upper-case letter is assigned only by the registry ([`registry.txt`](registry.txt), a seed that grows by
     additions only); an all-lower-case code is free for private use and never registered; printable ASCII, no
     leading space, padded with spaces at the end; four spaces or four 0 bytes mean none. The extension table there
-    gives a type only to a file that arrives without one. **Recommend: as stated.** F5 builds to it: the table is
+    gives a type only to a file that arrives without one. **Decided: as stated.** F5 builds to it: the table is
     generated into the library (`include/oofs_registry.h`, by `tools/check_registry.py --write`, which checks it is
     current), an extension's entry may name a creator too (none does yet), and `oofs-fuse` gives a file it makes
     the type its extension gives; point 42 adds the rename.
@@ -620,7 +620,7 @@ the code does what each says:
 25. **`writer` on a new volume.** "Who last mounted it read-write": **recommend** that `mkfs.oofs` writes its own
     code (`OOFL`), so the field is never empty.
 
-***Raised at F2*** (the catalog), for the owner. F2 does what each recommends (point 26's catalog past 8 extents
+***Raised at F2*** (the catalog), decided by the owner on 2026-12-03 as recommended. F2 does what each recommends (point 26's catalog past 8 extents
 was F3's: [point 32](#open-in-version-0)):
 
 26. **Growing a tree.** The spec says a tree's length is its blocks and that the catalog's extents past 8 go in the
@@ -665,7 +665,7 @@ was F3's: [point 32](#open-in-version-0)):
     `file_count` and `folder_count` recounted, and `change` up by one. **Recommend: as built.**
 
 
-***Raised at F3*** (files), for the owner. F3 does what each recommends:
+***Raised at F3*** (files), decided by the owner on 2026-12-03 as recommended. F3 does what each recommends:
 
 32. **The catalog past the header's 8 extents, and the extents tree's 8** (point 26's "until F3"). **Recommend, as
     F3 builds it:** when the catalog's growth needs a ninth extent, the extents tree is first given room for one
@@ -710,7 +710,7 @@ was F3's: [point 32](#open-in-version-0)):
     written when `accessed` is older than `modified` (strictly: equal isn't older) or more than a day older than
     now, and only on a read-write mount without `noatime`.
 
-***Raised at F4*** (`oofs-fuse`), for the owner. F4 does what each recommends:
+***Raised at F4*** (`oofs-fuse`), decided by the owner on 2026-12-03 as recommended. F4 does what each recommends:
 
 38. **What LOCKED forbids, and who enforces it.** [Flags](#flags) says a LOCKED record "can't be written,
     truncated, renamed, moved or deleted, nor its metadata changed but for this flag and `accessed`", and the design
@@ -733,7 +733,7 @@ was F3's: [point 32](#open-in-version-0)):
     decide. A rename over an existing file is two library calls (the target removed or orphaned, then the rename):
     one of the operations the design already gives the intent log.
 
-***Raised at F5*** (metadata), for the owner. F5 does what each recommends:
+***Raised at F5*** (metadata), decided by the owner on 2026-12-03 as recommended. F5 does what each recommends:
 
 40. **The attribute stream's limits, and how a change is made.** F0 gave the stream's form but no limits, and
     nothing about how an item changes. **Recommend, as built:** an item's value at most 65,536 bytes, Linux's
