@@ -38,7 +38,7 @@ static uint8_t slots_of(uint8_t fork)
 }
 
 /* f's stream from its record: s, with its extents in v->slots, and its length. */
-static int load(struct oofs *v, const struct oofs_file *f, struct oofs_stream *s, uint32_t *length)
+int oofs_file_load(struct oofs *v, const struct oofs_file *f, struct oofs_stream *s, uint32_t *length)
 {
     uint8_t *r, *d, i;
     int err = oofs_cat_find(v, f->id, &r, &d);
@@ -61,8 +61,10 @@ static int load(struct oofs *v, const struct oofs_file *f, struct oofs_stream *s
 }
 
 /* The stream changed: its length and extents back in the record, the modification date (the data's), ARCHIVED
- * cleared, and the parent folder's and the volume's change counters up (format.md, "Change counters"). */
-static int store(struct oofs *v, const struct oofs_file *f, const struct oofs_stream *s, uint32_t length)
+ * cleared (and the flags in clear), and the parent folder's and the volume's change counters up (format.md,
+ * "Change counters", point 37). */
+int oofs_file_store(struct oofs *v, const struct oofs_file *f, const struct oofs_stream *s, uint32_t length,
+                    uint16_t clear)
 {
     uint32_t now = oofs_now(v), parent;
     uint8_t *r, *d, i;
@@ -78,7 +80,7 @@ static int store(struct oofs *v, const struct oofs_file *f, const struct oofs_st
     }
     if (f->fork == OOFS_FORK_DATA)
         oofs_put32le(d + R_MODIFIED, now);
-    oofs_put16le(d + R_FLAGS, (uint16_t)(oofs_get16le(d + R_FLAGS) & ~F_ARCHIVED));
+    oofs_put16le(d + R_FLAGS, (uint16_t)(oofs_get16le(d + R_FLAGS) & ~(F_ARCHIVED | clear)));
     err = oofs_node_write(v, &v->cat, v->path[0].node, v->node);
     if (!err && parent)
         err = oofs_cat_bump(v, parent);
@@ -133,7 +135,7 @@ int oofs_open_fork(struct oofs *v, uint32_t id, uint8_t fork, struct oofs_file *
     f->id = id;
     f->fork = fork;
     f->length = 0;
-    return load(v, f, &s, &f->length);
+    return oofs_file_load(v, f, &s, &f->length);
 }
 
 int oofs_open(struct oofs *v, uint32_t id, struct oofs_file *f)
@@ -150,7 +152,7 @@ int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint
     *got = 0;
     if (!v->mounted)
         return OOFS_EBUSY;
-    err = load(v, f, &s, &length);
+    err = oofs_file_load(v, f, &s, &length);
     if (err)
         return err;
     f->length = length;
@@ -166,7 +168,7 @@ int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint
 }
 
 /* Zeros over the rest of the stream's last block, past length, when that block is new (index >= old blocks). */
-static int zero_tail(struct oofs *v, const struct oofs_stream *s, uint32_t length, uint32_t old)
+int oofs_file_zero_tail(struct oofs *v, const struct oofs_stream *s, uint32_t length, uint32_t old)
 {
     uint32_t B = 1UL << v->hdr.block_shift, in = length & (B - 1), from;
 
@@ -193,7 +195,7 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
     if (len > OOFS_LENGTH_MAX - off)
         return OOFS_EFBIG;
     end = off + len;
-    err = load(v, f, &s, &length);
+    err = oofs_file_load(v, f, &s, &length);
     if (err)
         return err;
     old = s.blocks;
@@ -217,9 +219,9 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
     }
     err = oofs_stream_io(v, &s, off, end - off, (uint8_t *)buf, OOFS_IO_WRITE, nlen);
     if (!err)
-        err = zero_tail(v, &s, nlen, old);
+        err = oofs_file_zero_tail(v, &s, nlen, old);
     if (!err)
-        err = store(v, f, &s, nlen);
+        err = oofs_file_store(v, f, &s, nlen, 0);
     if (err)
         return err;
     f->length = nlen;
@@ -235,7 +237,7 @@ int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
 
     if (err)
         return err;
-    err = load(v, f, &s, &was);
+    err = oofs_file_load(v, f, &s, &was);
     if (err)
         return err;
     f->length = was;
@@ -252,10 +254,10 @@ int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
         }
         err = oofs_stream_io(v, &s, was, length - was, 0, OOFS_IO_ZERO, length);
         if (!err)
-            err = zero_tail(v, &s, length, old);
+            err = oofs_file_zero_tail(v, &s, length, old);
     }
     if (!err)
-        err = store(v, f, &s, length);
+        err = oofs_file_store(v, f, &s, length, 0);
     if (!err)
         f->length = length;
     return err;

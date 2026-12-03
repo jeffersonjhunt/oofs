@@ -6,7 +6,8 @@
  * and, when the trees and streams are otherwise sound, folders' entries, overflow records no stream owns, and the
  * bitmap's bits (blocks nothing owns freed, owned blocks marked); and, once the whole volume is checked and nothing
  * is left wrong, CLEAN, DAMAGED and checked (point 24). The whole volume, from F3, is all of it but the log and an
- * attribute stream's items (point 35). */
+ * attribute stream's items (point 35); from F5 the items too, and CUSTOM_ICON against them (point 45): a wrong
+ * count set, a stream that breaks the format's rules dropped, CUSTOM_ICON with no ICON cleared. */
 #include <string.h>
 #include "oofs_int.h"
 
@@ -277,6 +278,15 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
     if (err)
         return err;
     oofs_chk_stream(&c.k, OOFS_ID_CATALOG, 0, v->hdr.catalog_extents, OOFS_HDR_EXTENTS, v->hdr.catalog_length);
+    /* The attribute streams' items and the flags that depend on them (F5), on a volume otherwise sound: a stream
+     * -y drops leaves its blocks and overflow records to the passes after. */
+    if (!r->used_alternate && r->errors == fix_alt) {
+        err = oofs_chk_attrs(&c.k);
+        if (err)
+            return err;
+    } else {
+        info(&c, "the attribute streams' items are checked once the rest is sound", 0, 0);
+    }
     trusted = !r->used_alternate && r->errors == fix_alt;
     err = oofs_chk_overflow(&c.k, trusted);
     if (err)

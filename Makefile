@@ -30,7 +30,7 @@ HOST_SRC := $(wildcard host/*.c)
 LIB_OBJ  := $(LIB_SRC:%.c=$(B)/%.o)
 HOST_OBJ := $(HOST_SRC:%.c=$(B)/%.o)
 HDRS     := $(wildcard include/*.h host/*.h lib/*.h fuse/*.h)
-TESTS    := unit btree files model fuzz golden
+TESTS    := unit btree files meta model fuzz golden
 BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%) $(B)/fmap
 
 # oofs-fuse's libfuse 3, only for make fuse (-isystem: its headers aren't -pedantic clean)
@@ -94,6 +94,8 @@ test: all
 	build/san/btree
 	build/rel/files
 	build/san/files
+	build/rel/meta
+	build/san/meta
 	build/rel/fmap
 	build/san/fmap
 	build/san/model -r 2 -n 3000

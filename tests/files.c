@@ -1,7 +1,8 @@
 /* files.c: F3's unit tests: streams and files at their edges. The first extents in the record and the 4th going
  * to the overflow tree, a second overflow record, truncating to 0 and back, a full volume in the middle of a write
  * leaving a consistent file and OOFS_ENOSPC, a file of exactly 4 GiB - 1 (on a sparse device), the extents tree's
- * 8 extents as all it has, the access date's relatime rule, the attribute stream's storage, delete with data, the
+ * 8 extents as all it has, the access date's relatime rule, the attribute stream's storage (its items are F5's:
+ * tests/meta.c), delete with data, the
  * change counters, and fsck against damaged streams and overflow records, with what -y repairs. F4 adds oofs_set,
  * a record's metadata changed in place. */
 #include <stdio.h>
@@ -604,7 +605,9 @@ static void test_attr(void)
     CHECK(!memcmp(back, buf + 2, 2000));
     oofs_get(&v, dir, &e);
     CHECK_EQ(e.attr_length, 700);
-    CHECK_EQ(fsck(&v), 0);
+    /* the streams' bytes are kept as written; these two aren't items (F5's), so fsck reports them */
+    CHECK_EQ(check(&v, 0, 0), 2);
+    CHECK_EQ(oofs_mount(&v, 0), 0);
     CHECK_EQ(oofs_remove(&v, dir, (const uint8_t *)"F", 1), 0);
     CHECK_EQ(v.ext.records, 0);
     CHECK_EQ(oofs_remove(&v, 1, (const uint8_t *)"D", 1), 0);
