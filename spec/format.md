@@ -912,4 +912,18 @@ was F3's: [point 32](#open-in-version-0)):
     passes its CRC but names a sector it can't is reported, and `-y` empties it (its transactions lost; then the
     usual repairs). The log's blocks stay owned by the log in the bitmap; its contents are otherwise not checked
     (point 35's "the log's contents" now means this).
+53. **What the log costs, and what would cut it.** Measured at F6 against F5's code: the harness's operations
+    write about 25% more sectors and make about 80% more write calls (each call's sectors go to the log and then
+    home at a checkpoint; a descriptor each); synced after each operation, 16% more sectors and a fifth fewer
+    barriers. Two costs show in time: a barrier before every transaction that appends (an `fsync` of the image
+    under `oofs-fuse`), and a read's search of the log's homes (up to 512, one by one). Under `oofs-fuse` in the
+    container, fsx took 13 s and building cc65 on a volume 496 s, against 5 s and 277 s at F4's last full run (the
+    machine busier this time, so a rough figure); the model test's quick run 1.0 s rather than F5's 0.36, and its
+    long run 376 s rather than 282 (no barriers there: the search). **Recommend, not built:** (a) defer a
+    descriptor that needs a barrier, and every one after it, to the next barrier the driver puts anyway (a sync,
+    a checkpoint, a reuse of freed blocks): a barrier, the descriptors, a barrier. The promise is unchanged (a
+    call is durable at the next `oofs_sync`), but the harness's allowed states then widen to the transactions
+    since the barrier before last, a weaker check; (b) a small index of the log's homes (a 64-byte bitmap of
+    home sectors modulo 512 would answer most reads "not in the log" at once). Both are the library's inside,
+    not the format's; the owner decides whether F6's cost is worth them now or after F7.
 
