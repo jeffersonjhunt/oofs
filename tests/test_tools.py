@@ -171,7 +171,8 @@ def test_damage(t):
     check(r.returncode == 0, "mkfs base")
     alt = alt_offset(base)
 
-    # Each primary header field: the primary fails, the alternate is read, nothing repaired (exit 4 even with -y).
+    # Each primary header field: the primary fails and the alternate is read (exit 4); -y restores the primary
+    # from the alternate once the catalog has been read (point 23), and the volume is clean after.
     fields = [
         (0x000, b"XOFS", "magic"),
         (0x006, b"\x08", "block_shift"),
@@ -204,7 +205,9 @@ def test_damage(t):
         r = expect(t, p, 4, f"primary {what}", "-n")
         check("alternate header" in r.stdout and "reading the volume through it" in r.stdout,
               f"primary {what}: the alternate read")
-        expect(t, p, 4, f"primary {what}", "-y")
+        r = expect(t, p, 1, f"primary {what}", "-y")
+        check("primary header restored from the alternate" in r.stdout, f"primary {what}: restored")
+        expect(t, p, 0, f"after restoring the primary ({what})", "-n")
 
     # The version: another version's volume is an operational error, naming both.
     p = fresh(t, base, "f.img")
@@ -275,13 +278,30 @@ def test_damage(t):
         r = expect(t, p, 4, what, "-y")
         check("error:" in r.stdout and "block" in r.stdout, f"{what}: named")
 
-    # The flags.
+    # The flags: an error without -y; -y, finding the whole volume consistent, sets CLEAN, clears DAMAGED and
+    # writes checked (point 24).
     for flags, what in [(0x0000, "CLEAN clear"), (0x0005, "DAMAGED set")]:
         p = fresh(t, base, "f.img")
         h = header(p)
         struct.pack_into("<H", h, 0x0A, flags)
         put_header(p, h)
-        expect(t, p, 4, what, "-y")
+        expect(t, p, 4, what, "-n")
+        expect(t, p, 1, what, "-y")
+        h = header(p)
+        check(struct.unpack_from("<H", h, 0x0A)[0] == 1 and u32(h, 0x2C) != 0, f"{what}: -y left CLEAN and checked")
+        check(header(p, alt)[0x0A] == 1, f"{what}: the alternate CLEAN too")
+        expect(t, p, 0, f"after -y ({what})", "-n")
+    # CLEAN clear and an error elsewhere: -y leaves CLEAN clear.
+    p = fresh(t, base, "f.img")
+    h = header(p)
+    struct.pack_into("<H", h, 0x0A, 0)
+    put_header(p, h)
+    h = header(p)
+    node0 = u32(h, 0x90) << h[6]
+    write_at(p, node0 + 16 + 20, struct.pack("<I", 7))         # the catalog's free_nodes
+    expect(t, p, 4, "CLEAN clear and free_nodes wrong", "-y")
+    check(struct.unpack_from("<H", header(p), 0x0A)[0] == 0 and u32(header(p), 0x2C) == 0,
+          "-y with errors left sets neither CLEAN nor checked")
     p = fresh(t, base, "f.img")
     h = header(p)
     struct.pack_into("<H", h, 0x0A, 0x0003)
@@ -310,11 +330,16 @@ def test_damage(t):
 
 
 def test_golden(t):
-    """The committed version-0 image: fsck clean, and its bytes as the spec's "A new volume" says."""
+    """The committed version-0 image: fsck clean, and its bytes as the spec's "A new volume" says. mkfs.oofs
+    makes the same bytes today: its root leaf comes from the node layer's insert and the catalog's record builders,
+    so this pins them to the spec's new volume."""
     p = t.path("golden.img")
     with gzip.open(GOLDEN, "rb") as src, open(p, "wb") as dst:
         shutil.copyfileobj(src, dst)
     expect(t, p, 0, "the golden image", "-n")
+    q = t.path("golden-again.img")
+    r = t.mkfs(q, "-s", "1M", "-L", "Golden", "-T", "2026-12-03T12:00:00")
+    check(r.returncode == 0 and sha(q) == sha(p), "mkfs.oofs makes the golden image's bytes again")
     h = header(p)
     check(bytes(h[0:4]) == b"OOFS" and struct.unpack_from("<H", h, 4)[0] == 0, "golden: magic, version 0")
     check(h[6] == 10 and h[7] == 12 and h[8] == 0 and h[9] == 0, "golden: shifts, encoding, copy")

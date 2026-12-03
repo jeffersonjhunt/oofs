@@ -1,36 +1,41 @@
-/* check.c: what fsck.oofs checks in F1: both headers, the bitmap against the reserved areas and the trees' extents,
- * the free count, CLEAN and DAMAGED, and the trees' header nodes. It repairs, when asked, only the alternate header
- * (from a good primary) and the free count. */
+/* check.c: what fsck.oofs checks: both headers, the trees (walk.c), the bitmap against the reserved areas and the
+ * trees' extents, the free count, the volume's counts and next_id, CLEAN and DAMAGED.
+ *
+ * What it repairs, when asked: the alternate header from a good primary; the free count, the file and folder
+ * counts and next_id in the primary; the primary from a good alternate once the catalog has been read (point 23);
+ * and, once the whole volume is checked and nothing is left wrong, CLEAN, DAMAGED and checked (point 24). At F2 the
+ * whole volume is the headers, the bitmap, both trees and the catalog's records: a stream (a file's data, an
+ * attribute stream, the extents tree's records) is F3's and, until then, an error. */
 #include <string.h>
-#include "oofs.h"
+#include "oofs_int.h"
 
 #define SHOW_BLOCKS 8       /* blocks named a finding before they are only counted */
+#define SHOW_ERRORS 100     /* findings reported before they are only counted */
 
-struct chk {
-    struct oofs *v;
-    oofs_report_fn report;
-    void *user;
-    struct oofs_check_result *r;
-};
+struct chk { struct oofs_chk k; };      /* F1's name for it, kept short below */
 
-static void info(struct chk *c, const char *fmt, uint32_t a, uint32_t b)
+void oofs_chk_info(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b)
 {
     if (c->report)
         c->report(c->user, OOFS_CHK_INFO, fmt, a, b);
 }
 
-static void error(struct chk *c, const char *fmt, uint32_t a, uint32_t b)
+void oofs_chk_error(struct oofs_chk *c, const char *fmt, uint32_t a, uint32_t b)
 {
-    c->r->errors++;
-    if (c->report)
+    if (++c->r->errors <= SHOW_ERRORS && c->report)
         c->report(c->user, OOFS_CHK_ERROR, fmt, a, b);
+    else if (c->r->errors == SHOW_ERRORS + 1 && c->report)
+        c->report(c->user, OOFS_CHK_INFO, "more errors are counted but not shown", 0, 0);
 }
+
+#define info(c, f, a, b)  oofs_chk_info(&(c)->k, f, a, b)
+#define error(c, f, a, b) oofs_chk_error(&(c)->k, f, a, b)
 
 static void fixed(struct chk *c, const char *fmt, uint32_t a, uint32_t b)
 {
-    c->r->fixed++;
-    if (c->report)
-        c->report(c->user, OOFS_CHK_FIXED, fmt, a, b);
+    c->k.r->fixed++;
+    if (c->k.report)
+        c->k.report(c->k.user, OOFS_CHK_FIXED, fmt, a, b);
 }
 
 /* The bytes both copies must agree on: all but copy, the flags, the counters, the dates but created, and the
@@ -86,98 +91,6 @@ static int load_copy(struct oofs *v, uint32_t lba, uint8_t copy, struct oofs_hdr
     return oofs_hdr_check(h, v->dev->sectors, why);
 }
 
-/* Read sectors of a tree's stream through the header's extents. */
-static int tree_read(struct oofs *v, const struct oofs_extent *e, uint32_t sector, uint32_t count, uint8_t *buf)
-{
-    uint8_t ss = v->hdr.block_shift - OOFS_SECTOR_SHIFT;
-    uint32_t base, len;
-    int i, err;
-
-    while (count) {
-        base = 0;
-        for (i = 0; i < OOFS_HDR_EXTENTS && e[i].count; i++) {
-            len = e[i].count << ss;
-            if (sector < base + len)
-                break;
-            base += len;
-        }
-        if (i == OOFS_HDR_EXTENTS || !e[i].count)
-            return OOFS_ECORRUPT;
-        err = oofs_read_sectors(v, (e[i].start << ss) + (sector - base), 1, buf);
-        if (err)
-            return err;
-        sector++;
-        count--;
-        buf += OOFS_SECTOR;
-    }
-    return OOFS_OK;
-}
-
-/* A tree's header node (spec/format.md, "The header node"). */
-static void check_tree_header(struct chk *c, uint8_t tree, const struct oofs_extent *e, uint32_t length)
-{
-    struct oofs *v = c->v;
-    uint32_t nsize = 1UL << v->hdr.node_shift, nodes = length >> v->hdr.node_shift, used = 0, k;
-    uint32_t root, records, cover;
-    uint16_t depth;
-    const uint8_t *n = v->node, *hr = v->node + 16;
-    int bad = 0, err;
-
-    err = tree_read(v, e, 0, nsize >> OOFS_SECTOR_SHIFT, v->node);
-    if (err == OOFS_EIO) {
-        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's header node can't be read"
-                                           : "the extents tree's header node can't be read", 0, 0);
-        return;
-    }
-    if (n[8] != OOFS_NK_HEADER || n[9] != 0 || oofs_get16le(n + 10) != 2 || oofs_get32le(n + 4) != 0
-        || oofs_get32le(n + 12) != 0 || oofs_get16le(n + nsize - 2) != 16 || oofs_get16le(n + nsize - 4) != 80
-        || oofs_get16le(n + nsize - 6) != nsize - 6)
-        bad = 1;
-    root = oofs_get32le(hr + 0);
-    records = oofs_get32le(hr + 12);
-    depth = oofs_get16le(hr + 28);
-    if (oofs_get32le(hr + 16) != nodes || oofs_get16le(hr + 24) != nsize || hr[30] != tree
-        || oofs_get16le(hr + 26) != (tree == OOFS_TREE_CATALOG ? OOFS_CAT_MAX_KEY : OOFS_EXT_MAX_KEY)
-        || depth > OOFS_MAX_DEPTH || root >= nodes || oofs_get32le(hr + 4) >= nodes || oofs_get32le(hr + 8) >= nodes
-        || (root == 0) != (depth == 0) || (root == 0 && (records || oofs_get32le(hr + 4) || oofs_get32le(hr + 8))))
-        bad = 1;
-    for (k = 31; k < 64; k++)
-        if (hr[k])
-            bad = 1;
-    if (bad) {
-        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's header node is malformed"
-                                           : "the extents tree's header node is malformed", 0, 0);
-        return;
-    }
-    cover = (nsize - 86) * 8;
-    if (nodes > cover || oofs_get32le(n) != 0) {
-        info(c, tree == OOFS_TREE_CATALOG ? "the catalog has map nodes: checking them is F2's"
-                                          : "the extents tree has map nodes: checking them is F2's", 0, 0);
-        return;
-    }
-    for (k = 0; k < cover; k++) {
-        uint8_t bit = (uint8_t)((n[80 + k / 8] >> (k % 8)) & 1);
-        if (k >= nodes && bit) {
-            error(c, tree == OOFS_TREE_CATALOG ? "the catalog's map has a bit set past its nodes"
-                                               : "the extents tree's map has a bit set past its nodes", 0, 0);
-            return;
-        }
-        used += bit;
-    }
-    if (!(n[80] & 1))
-        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's map doesn't hold its header node"
-                                           : "the extents tree's map doesn't hold its header node", 0, 0);
-    if (oofs_get32le(hr + 20) != nodes - used)
-        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's free_nodes is %lu; its map has %lu free"
-                                           : "the extents tree's free_nodes is %lu; its map has %lu free",
-              oofs_get32le(hr + 20), nodes - used);
-    if (tree == OOFS_TREE_EXTENTS && root != 0)
-        error(c, "the extents tree has records: checking them is F2's, and its extents aren't in the bitmap check",
-              0, 0);
-    if (tree == OOFS_TREE_CATALOG && root == 0)
-        error(c, "the catalog is empty: it has no root folder", 0, 0);
-}
-
 /* Whether block b is in an area the header names (the head, the bitmap, the log, the trees' extents, the last
  * block), and the next block where that may change. */
 static uint8_t held(const struct oofs_hdr *h, uint32_t b, uint32_t *until)
@@ -204,7 +117,7 @@ static uint8_t held(const struct oofs_hdr *h, uint32_t b, uint32_t *until)
 /* The bitmap against the areas the header names; counts its 0s into *zeros. */
 static int check_bitmap(struct chk *c, uint32_t *zeros)
 {
-    struct oofs *v = c->v;
+    struct oofs *v = c->k.v;
     struct oofs_hdr *h = &v->hdr;
     uint32_t s, sectors, blk = 0, nfree = 0, stray = 0, lost = 0, past = 0, j, until = 0;
     uint8_t ss = h->block_shift - OOFS_SECTOR_SHIFT, want = 0;
@@ -247,30 +160,118 @@ static int check_bitmap(struct chk *c, uint32_t *zeros)
     return OOFS_OK;
 }
 
-int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
-               struct oofs_check_result *r)
+/* A tree: its header node, then the walk. */
+static int check_tree(struct chk *c, uint8_t tree)
 {
-    struct chk c;
+    struct oofs_tree t;
+    const char *why = 0;
+    int err = oofs_tree_load(c->k.v, tree, &t, &why);
+
+    if (err == OOFS_EIO) {
+        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's header node can't be read"
+                                           : "the extents tree's header node can't be read", 0, 0);
+        return OOFS_OK;
+    }
+    if (err) {
+        error(c, tree == OOFS_TREE_CATALOG ? "the catalog's header node fails a check:"
+                                           : "the extents tree's header node fails a check:", 0, 0);
+        info(c, why ? why : "its extents can't be read", 0, 0);
+        return OOFS_OK;
+    }
+    if (tree == OOFS_TREE_CATALOG && t.root == 0) {
+        error(c, "the catalog is empty: it has no root folder", 0, 0);
+        return OOFS_OK;
+    }
+    err = oofs_walk_tree(&c->k, &t);
+    if (!err && tree == OOFS_TREE_EXTENTS && t.root)
+        error(c, "the extents tree has %lu records: checking them against the catalog and the bitmap is F3's",
+              t.records, 0);
+    return err;
+}
+
+/* The volume's counts against the catalog's and the bitmap's: each wrong one in *bad, reported unless it will be
+ * repaired. */
+static uint8_t check_counts(struct chk *c, uint32_t zeros, uint8_t quiet)
+{
+    struct oofs_hdr *h = &c->k.v->hdr;
+    uint8_t bad = 0;
+
+    if (zeros != h->free_blocks) {
+        bad |= 1;
+        if (!quiet)
+            error(c, "free_blocks is %lu; the bitmap has %lu free", h->free_blocks, zeros);
+    }
+    if (!c->k.cat_walked)
+        return bad;
+    if (h->next_id <= c->k.max_id) {
+        bad |= 2;
+        if (!quiet)
+            error(c, "next_id is %lu, but the catalog holds ID %lu", h->next_id, c->k.max_id);
+    }
+    if (h->file_count != c->k.files) {
+        bad |= 4;
+        if (!quiet)
+            error(c, "file_count is %lu; the catalog holds %lu files", h->file_count, c->k.files);
+    }
+    if (h->folder_count != c->k.folders) {
+        bad |= 8;
+        if (!quiet)
+            error(c, "folder_count is %lu; the catalog holds %lu folders", h->folder_count, c->k.folders);
+    }
+    return bad;
+}
+
+/* Set the counts from what the check found. */
+static void set_counts(struct chk *c, uint32_t zeros, uint8_t bad)
+{
+    struct oofs_hdr *h = &c->k.v->hdr;
+
+    if (bad & 1) {
+        fixed(c, "free_blocks was %lu; set to the bitmap's %lu", h->free_blocks, zeros);
+        h->free_blocks = zeros;
+    }
+    if (bad & 2) {
+        fixed(c, "next_id was %lu; set to %lu", h->next_id, c->k.max_id + 1);
+        h->next_id = c->k.max_id + 1;
+    }
+    if (bad & 4) {
+        fixed(c, "file_count was %lu; set to %lu", h->file_count, c->k.files);
+        h->file_count = c->k.files;
+    }
+    if (bad & 8) {
+        fixed(c, "folder_count was %lu; set to %lu", h->folder_count, c->k.folders);
+        h->folder_count = c->k.folders;
+    }
+}
+
+static int write_both(struct oofs *v)
+{
+    int err = oofs_hdr_write(v, &v->hdr, 1);
+
+    if (!err)
+        err = oofs_barrier(v);
+    if (!err)
+        err = oofs_hdr_write(v, &v->hdr, 0);
+    if (!err)
+        err = oofs_barrier(v);
+    return err;
+}
+
+/* The headers: the primary, then the alternate (or the alternate alone). */
+static int check_headers(struct chk *c, uint8_t *fix_alt, uint32_t *primary_errors)
+{
+    struct oofs *v = c->k.v;
+    struct oofs_check_result *r = c->k.r;
     const char *why;
-    uint32_t alt_lba = 0, zeros, alt_errors = 0;
-    int perr, aerr, fix_alt = 0, fix_free = 0, err;
+    uint32_t alt_lba = 0, alt_errors;
+    int perr, aerr;
 
-    c.v = v;
-    c.report = report;
-    c.user = report_user;
-    c.r = r;
-    memset(r, 0, sizeof *r);
-    if (v->mounted)
-        return OOFS_EBUSY;
-    if (!v->node || v->node_size < 2 * OOFS_HDR_SIZE)
-        return OOFS_EINVAL;
-
-    /* The headers. */
     perr = v->dev->sectors > OOFS_HDR_SECTOR ? load_copy(v, OOFS_HDR_SECTOR, 0, &v->hdr, &why) : OOFS_EIO;
     if (perr == OOFS_EIO && v->dev->sectors > OOFS_HDR_SECTOR)
         return OOFS_EIO;
     if (perr)
-        header_error(&c, "primary", perr, why, &v->hdr);
+        header_error(c, "primary", perr, why, &v->hdr);
+    *primary_errors = r->errors;
     if (!perr) {
         /* The primary's bytes wait in the node buffer while the alternate is read into v->hdr. */
         uint8_t *pb = v->node + OOFS_HDR_SIZE;
@@ -281,67 +282,122 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
             return OOFS_EIO;
         alt_errors = r->errors;
         if (aerr)
-            header_error(&c, "alternate", aerr, why, &v->hdr);
+            header_error(c, "alternate", aerr, why, &v->hdr);
         else if (!copies_agree(pb, v->sec))
-            error(&c, "the alternate header differs from the primary in a field they must share", 0, 0);
+            error(c, "the alternate header differs from the primary in a field they must share", 0, 0);
         alt_errors = r->errors - alt_errors;
-        fix_alt = alt_errors != 0;
+        *fix_alt = (uint8_t)alt_errors;
         oofs_hdr_decode(pb, &v->hdr);
-    } else {
-        aerr = oofs_hdr_find_alt(v, &v->hdr, &alt_lba);
-        if (aerr == OOFS_EIO)
-            return OOFS_EIO;
-        if (aerr) {
-            error(&c, "no good copy of the volume header: nothing more can be checked", 0, 0);
-            return perr == OOFS_EVERSION ? OOFS_EVERSION : OOFS_OK;
-        }
-        info(&c, "the alternate header at sector %lu is good; reading the volume through it", alt_lba, 0);
-        info(&c, "restoring the primary from it waits for F2's catalog check (its next_id may lag)", 0, 0);
-        r->used_alternate = 1;
+        return OOFS_OK;
     }
-    if (v->node_size < (1UL << v->hdr.node_shift))
+    aerr = oofs_hdr_find_alt(v, &v->hdr, &alt_lba);
+    if (aerr == OOFS_EIO)
+        return OOFS_EIO;
+    if (aerr) {
+        error(c, "no good copy of the volume header: nothing more can be checked", 0, 0);
+        return perr == OOFS_EVERSION ? OOFS_EVERSION : OOFS_ENOTOOFS;
+    }
+    info(c, "the alternate header at sector %lu is good; reading the volume through it", alt_lba, 0);
+    r->used_alternate = 1;
+    return OOFS_OK;
+}
+
+int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
+               struct oofs_check_result *r)
+{
+    struct chk c;
+    uint32_t zeros, primary_errors = 0, was;
+    uint8_t fix_alt = 0, bad, repair = flags & OOFS_CHK_REPAIR;
+    int err;
+
+    memset(&c, 0, sizeof c);
+    c.k.v = v;
+    c.k.report = report;
+    c.k.user = report_user;
+    c.k.r = r;
+    memset(r, 0, sizeof *r);
+    if (v->mounted)
+        return OOFS_EBUSY;
+    if (!v->node || !v->node2 || v->node_size < 2 * OOFS_HDR_SIZE)
         return OOFS_EINVAL;
 
-    /* The flags. */
-    if (v->hdr.volume_flags & OOFS_VF_DAMAGED)
-        error(&c, "the volume is marked DAMAGED", 0, 0);
-    if (!(v->hdr.volume_flags & OOFS_VF_CLEAN))
-        error(&c, "the volume wasn't cleanly unmounted (CLEAN is clear)", 0, 0);
+    err = check_headers(&c, &fix_alt, &primary_errors);
+    if (err == OOFS_ENOTOOFS)
+        return OOFS_OK;                 /* reported: no header to go on */
+    if (err)
+        return err;
+    if (v->node_size < (1UL << v->hdr.node_shift))
+        return OOFS_EINVAL;
     if (v->hdr.volume_flags & OOFS_VF_LOCKED)
         info(&c, "the volume is LOCKED", 0, 0);
 
-    /* The trees' header nodes, then the bitmap and the free count. */
-    check_tree_header(&c, OOFS_TREE_EXTENTS, v->hdr.extents_extents, v->hdr.extents_length);
-    check_tree_header(&c, OOFS_TREE_CATALOG, v->hdr.catalog_extents, v->hdr.catalog_length);
-    err = check_bitmap(&c, &zeros);
+    /* The trees, then the bitmap and the counts. */
+    err = check_tree(&c, OOFS_TREE_EXTENTS);
+    if (!err)
+        err = check_tree(&c, OOFS_TREE_CATALOG);
+    if (!err)
+        err = check_bitmap(&c, &zeros);
     if (err)
         return err;
-    if (zeros != v->hdr.free_blocks) {
-        if ((flags & OOFS_CHK_REPAIR) && !r->used_alternate)
-            fix_free = 1;
-        else
-            error(&c, "free_blocks is %lu; the bitmap has %lu free", v->hdr.free_blocks, zeros);
+
+    if (r->used_alternate) {
+        /* Point 23: the primary is restored from the alternate once the catalog has been read, so that next_id
+         * passes every ID on the volume; the alternate's counters may lag, and are recounted. */
+        bad = check_counts(&c, zeros, 1);
+        if (repair && c.k.cat_walked) {
+            set_counts(&c, zeros, bad);
+            v->hdr.change++;
+            err = oofs_hdr_write(v, &v->hdr, 0);
+            if (!err)
+                err = oofs_barrier(v);
+            if (err)
+                return err;
+            r->errors -= primary_errors;
+            fixed(&c, "the primary header restored from the alternate", 0, 0);
+            r->used_alternate = 0;
+        } else if (c.k.cat_walked) {
+            info(&c, "-y restores the primary from the alternate (its counters recounted)", 0, 0);
+        } else {
+            info(&c, "the primary can't be restored until the catalog can be read", 0, 0);
+        }
+    } else {
+        bad = check_counts(&c, zeros, repair);
+        if (repair && bad) {
+            set_counts(&c, zeros, bad);
+            err = oofs_hdr_write(v, &v->hdr, 0);
+            if (!err)
+                err = oofs_barrier(v);
+            if (err)
+                return err;
+        }
+        if (fix_alt && repair) {
+            err = oofs_hdr_write(v, &v->hdr, 1);
+            if (!err)
+                err = oofs_barrier(v);
+            if (err)
+                return err;
+            r->errors -= fix_alt;
+            fixed(&c, "the alternate header rewritten from the primary", 0, 0);
+        }
     }
 
-    /* The repairs: the primary's free count, then the alternate from the primary. */
-    if (fix_free) {
-        uint32_t was = v->hdr.free_blocks;
-        v->hdr.free_blocks = zeros;
-        err = oofs_hdr_write(v, &v->hdr, 0);
-        if (!err)
-            err = oofs_barrier(v);
+    /* Point 24: CLEAN, DAMAGED and checked, only once the whole volume is checked and nothing is left wrong. */
+    if (repair && r->errors == 0 && !r->used_alternate) {
+        was = v->hdr.volume_flags;
+        v->hdr.volume_flags = (uint16_t)((v->hdr.volume_flags | OOFS_VF_CLEAN) & ~OOFS_VF_DAMAGED);
+        v->hdr.checked = oofs_now(v);
+        err = write_both(v);
         if (err)
             return err;
-        fixed(&c, "free_blocks was %lu; set to the bitmap's %lu", was, zeros);
-    }
-    if (fix_alt && (flags & OOFS_CHK_REPAIR)) {
-        err = oofs_hdr_write(v, &v->hdr, 1);
-        if (!err)
-            err = oofs_barrier(v);
-        if (err)
-            return err;
-        r->errors -= alt_errors;
-        fixed(&c, "the alternate header rewritten from the primary", 0, 0);
+        if (!(was & OOFS_VF_CLEAN))
+            fixed(&c, "CLEAN set: the volume is consistent", 0, 0);
+        if (was & OOFS_VF_DAMAGED)
+            fixed(&c, "DAMAGED cleared: the volume is consistent", 0, 0);
+    } else {
+        if (v->hdr.volume_flags & OOFS_VF_DAMAGED)
+            error(&c, "the volume is marked DAMAGED", 0, 0);
+        if (!(v->hdr.volume_flags & OOFS_VF_CLEAN))
+            error(&c, "the volume wasn't cleanly unmounted (CLEAN is clear)", 0, 0);
     }
     return OOFS_OK;
 }

@@ -13,9 +13,11 @@ step() { printf '\n== %s\n' "$*"; }
 step "build (rel -Os, san -fsanitize=address,undefined)"
 make --no-print-directory -s all
 
-step "unit tests"
+step "unit tests: the base (unit), the nodes, B-tree and catalog (btree)"
 build/rel/unit
 build/san/unit
+build/rel/btree
+build/san/btree
 
 step "tool tests: mkfs.oofs, fsck.oofs, the golden image"
 python3 -I tests/test_tools.py --bin build/rel

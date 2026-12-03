@@ -13,7 +13,7 @@ static int failures, checks;
 #define CHECK_EQ(a, b) do { long long a_ = (long long)(a), b_ = (long long)(b); checks++; if (a_ != b_) { \
     failures++; fprintf(stderr, "%s:%d: %s is %lld, not %lld\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
 
-static uint8_t node[OOFS_NODE_MAX];
+static uint8_t node[OOFS_NODE_BUFS * OOFS_NODE_MAX];
 static struct oofs_hostclock fixed_clock = { 1, { 2026, 12, 3, 14, 30, 58 } };
 
 /* ---- the accessors ---- */
@@ -286,7 +286,7 @@ static int make(struct oofs_ramdev *r, struct oofs *v, uint32_t sectors, uint8_t
 
     if (oofs_ramdev_init(r, sectors))
         abort();
-    oofs_init(v, &r->dev, oofs_hostclock, &fixed_clock, node, sizeof node);
+    oofs_init(v, &r->dev, oofs_hostclock, &fixed_clock, node, OOFS_NODE_MAX);
     memset(&o, 0, sizeof o);
     o.total_blocks = sectors >> (bs - 9);
     o.block_shift = bs;
@@ -366,11 +366,18 @@ static void test_mount(void)
     CHECK_EQ(lba, 4095);
     CHECK_EQ(h.copy, 1);
     CHECK_EQ(h.total_blocks, 2048);
-    CHECK_EQ(oofs_check(&v, OOFS_CHK_REPAIR, 0, 0, &res), 0);
+    CHECK_EQ(oofs_check(&v, 0, 0, 0, &res), 0);
     CHECK(res.used_alternate);
-    CHECK_EQ(res.errors, 1);                                /* the primary, left for F2 */
-    CHECK_EQ(res.fixed, 0);
+    CHECK_EQ(res.errors, 1);                                /* the primary */
+    /* repaired: the primary restored from the alternate, once the catalog is read (point 23) */
+    CHECK_EQ(oofs_check(&v, OOFS_CHK_REPAIR, 0, 0, &res), 0);
+    CHECK(!res.used_alternate);
+    CHECK_EQ(res.errors, 0);
+    CHECK_EQ(res.fixed, 1);
+    CHECK_EQ(oofs_mount(&v, OOFS_MOUNT_RDONLY), 0);
+    CHECK_EQ(oofs_unmount(&v), 0);
     /* both damaged: no volume */
+    r.data[OOFS_HDR_SECTOR * 512 + 0x20] ^= 0x40;
     r.data[4095 * 512 + 0x20] ^= 0x40;
     CHECK_EQ(oofs_hdr_find_alt(&v, &h, &lba), OOFS_ECORRUPT);
     oofs_ramdev_free(&r);
@@ -391,7 +398,7 @@ static void test_mount(void)
         memset(&o, 0, sizeof o);
         o.total_blocks = 2048; o.block_shift = 10; o.node_shift = 12; o.log_nodes = 16;
         o.name = (const uint8_t *)"X"; o.name_length = 1;
-        oofs_init(&v, &r.dev, 0, 0, node, sizeof node);
+        oofs_init(&v, &r.dev, 0, 0, node, OOFS_NODE_MAX);
         CHECK_EQ(oofs_mkfs(&v, &o), OOFS_EIO);
         o.log_nodes = 1;
         CHECK_EQ(oofs_mkfs(&v, &o), OOFS_EINVAL);

@@ -42,7 +42,7 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    static uint8_t node[OOFS_NODE_MAX];
+    static uint8_t node[OOFS_NODE_BUFS * OOFS_NODE_MAX];
     struct oofs v;
     struct oofs_filedev f;
     struct oofs_check_result r;
@@ -64,7 +64,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "fsck.oofs: %s: %s\n", path, strerror(errno));
         return FSCK_OPERATION;
     }
-    oofs_init(&v, &f.dev, oofs_hostclock, NULL, node, sizeof node);
+    oofs_init(&v, &f.dev, oofs_hostclock, NULL, node, OOFS_NODE_MAX);
     err = oofs_check(&v, yes ? OOFS_CHK_REPAIR : 0, report, NULL, &r);
     oofs_filedev_close(&f);
     if (err) {

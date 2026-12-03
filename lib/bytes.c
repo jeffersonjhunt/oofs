@@ -57,6 +57,10 @@ const char *oofs_strerror(int err)
     case OOFS_ENAME:    return "a name the rules refuse";
     case OOFS_EDAMAGED: return "the volume is marked damaged";
     case OOFS_ERANGE:   return "out of range";
+    case OOFS_ENOENT:   return "no such file or folder";
+    case OOFS_EEXIST:   return "the name is taken";
+    case OOFS_ENOTEMPTY: return "the folder isn't empty";
+    case OOFS_ENOTDIR:  return "not a folder";
     default:            return "unknown error";
     }
 }

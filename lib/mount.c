@@ -1,6 +1,19 @@
-/* mount.c: mount and unmount, as far as F1 goes: the header (read, checked, CLEAN cleared and set) and the
- * bitmap's cached sector. */
-#include "oofs.h"
+/* mount.c: mount and unmount: the header (read, checked, CLEAN cleared and set), the trees' header records, and
+ * the bitmap's cached sector. */
+#include "oofs_int.h"
+
+/* Both trees' header nodes, checked; the catalog can't be empty (it holds the root folder). */
+static int load_trees(struct oofs *v)
+{
+    const char *why;
+    int err = oofs_tree_load(v, OOFS_TREE_CATALOG, &v->cat, &why);
+
+    if (!err)
+        err = oofs_tree_load(v, OOFS_TREE_EXTENTS, &v->ext, &why);
+    if (!err && v->cat.root == 0)
+        err = OOFS_ECORRUPT;
+    return err;
+}
 
 int oofs_mount(struct oofs *v, uint8_t flags)
 {
@@ -17,6 +30,9 @@ int oofs_mount(struct oofs *v, uint8_t flags)
         return OOFS_ECORRUPT;
     if (!v->node || v->node_size < (1UL << h->node_shift))
         return OOFS_EINVAL;
+    err = load_trees(v);
+    if (err)
+        return err;
     v->bm_lba = 0;
     v->bm_dirty = 0;
     v->hdr_dirty = 0;
@@ -61,7 +77,11 @@ int oofs_sync(struct oofs *v)
 
     if (v->mounted != 2)
         return v->mounted ? OOFS_OK : OOFS_EBUSY;
-    err = oofs_bm_flush(v);
+    err = oofs_tree_flush(v, &v->cat);
+    if (!err)
+        err = oofs_tree_flush(v, &v->ext);
+    if (!err)
+        err = oofs_bm_flush(v);
     if (!err)
         err = oofs_barrier(v);
     if (!err && v->hdr_dirty) {
