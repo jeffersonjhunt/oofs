@@ -1,5 +1,5 @@
-/* unit.c: liboofs's unit tests: the accessors, CRC-32, dates, names, the volume header and its copy, the bitmap,
- * mkfs, mount and the check, on the RAM block device. */
+/* unit.c: liboofs's unit tests: the accessors, CRC-32 and CRC-32C, dates, names, the volume header and its copy,
+ * the bitmap, mkfs, mount and the check, on the RAM block device. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +43,62 @@ static void test_crc(void)
     CHECK_EQ(oofs_crc32(oofs_crc32(0, s, 4), s + 4, 5), 0xCBF43926UL);
     CHECK_EQ(oofs_crc32c(0, s, 9), 0xE3069283UL);         /* CRC-32C's check value */
     CHECK_EQ(oofs_crc32c(oofs_crc32c(0, s, 4), s + 4, 5), 0xE3069283UL);
+}
+
+/* CRC-32C as the library computed it before F6c, a nibble at a time, kept here as the reference for the table. */
+static const uint32_t crcc_nibble[16] = {
+    0x00000000UL, 0x105EC76FUL, 0x20BD8EDEUL, 0x30E349B1UL, 0x417B1DBCUL, 0x5125DAD3UL, 0x61C69362UL, 0x7198540DUL,
+    0x82F63B78UL, 0x92A8FC17UL, 0xA24BB5A6UL, 0xB21572C9UL, 0xC38D26C4UL, 0xD3D3E1ABUL, 0xE330A81AUL, 0xF36E6F75UL
+};
+
+static uint32_t crc32c_nibble(uint32_t crc, const uint8_t *p, uint32_t n)
+{
+    crc = ~crc;
+    while (n--) {
+        crc ^= *p++;
+        crc = (crc >> 4) ^ crcc_nibble[crc & 15];
+        crc = (crc >> 4) ^ crcc_nibble[crc & 15];
+    }
+    return ~crc;
+}
+
+static uint32_t xs_state = 0x6C078965UL;
+
+static uint32_t xs32(void)
+{
+    xs_state ^= xs_state << 13;
+    xs_state ^= xs_state >> 17;
+    xs_state ^= xs_state << 5;
+    return xs_state;
+}
+
+/* The table (F6c) is the same function as the nibbles: each of its 256 entries against eight shifts of the
+ * polynomial, then random buffers of every length 0-4096 from random seeds, whole and in two pieces. */
+static void test_crc32c_table(void)
+{
+    static uint8_t buf[4096];
+    uint32_t i, k, len, seed, cut, want, wrong = 0, entries = 0;
+    uint8_t b;
+
+    for (i = 0; i < 256; i++) {
+        k = i;
+        for (len = 0; len < 8; len++)
+            k = (k & 1) ? (k >> 1) ^ 0x82F63B78UL : k >> 1;
+        b = (uint8_t)i;
+        entries += oofs_crc32c(0xFFFFFFFFUL, &b, 1) != ~k;      /* a start of all ones reads entry b alone */
+    }
+    CHECK_EQ(entries, 0);
+    for (len = 0; len <= sizeof buf; len++) {
+        for (i = 0; i < len; i++)
+            buf[i] = (uint8_t)xs32();
+        seed = len % 4 == 0 ? 0 : xs32();
+        cut = len ? xs32() % (len + 1) : 0;
+        want = crc32c_nibble(seed, buf, len);
+        wrong += oofs_crc32c(seed, buf, len) != want;
+        wrong += oofs_crc32c(oofs_crc32c(seed, buf, cut), buf + cut, len - cut) != want;
+    }
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(crc32c_nibble(0, (const uint8_t *)"123456789", 9), 0xE3069283UL);
 }
 
 /* ---- dates ---- */
@@ -522,6 +578,7 @@ int main(void)
 {
     test_accessors();
     test_crc();
+    test_crc32c_table();
     test_dates();
     test_names();
     test_header();

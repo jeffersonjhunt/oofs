@@ -28,6 +28,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`tools/check_order.py`](tools/check_order.py) | checks the tables against order.md's rules; fails loudly |
 | [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
+| [`tools/gen_crc32c.py`](tools/gen_crc32c.py) | the CRC-32C table in `lib/bytes.c` (256 constants, a byte at a time); `--check` checks it |
 | [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table |
 | [`include/oofs_registry.h`](include/oofs_registry.h) | the registry's extension table, for types by extension (generated) |
 | [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check`, groups (`oofs_begin`, `oofs_end`) and the durability promise (at `oofs_sync`) |
@@ -44,9 +45,10 @@ python3 -I tools/gen_order.py      # regenerate the tables
 python3 -I tools/check_order.py    # check them
 python3 -I tools/check_registry.py # check the registry, registry.md's tables and the library's table
 python3 -I tools/check_registry.py --write   # after a change to spec/registry.txt: the library's table again
+python3 -I tools/gen_crc32c.py --check       # the library's CRC-32C table against the polynomial
 ```
 
-Both need only Python 3's standard library.
+All need only Python 3's standard library.
 
 ## Building and checking
 
@@ -272,7 +274,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F3** | files: extents in the record and the overflow tree; read, write, truncate, delete (built) |
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
-| **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53) |
+| **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53; F6c: CRC-32C a byte at a time) |
 | F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),
