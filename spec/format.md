@@ -957,8 +957,8 @@ was F3's: [point 32](#open-in-version-0)):
     largest cost** there; (a), deferred descriptors, is the next to cut them, still open.
 
 
-***Raised at F7*** (`oofs`: OO-Single, the manifest, the bundle check), for the owner to decide. F7 built what each
-recommends; [single.md](single.md) gives the bytes and the rules:
+***Raised at F7*** (`oofs`: OO-Single, the manifest, the bundle check). Decided by the owner on 2026-12-04 as recommended, `cp` within a volume
+copying by pack and unpack (a new file, never a clone) with them. F7 built what each recommends; [single.md](single.md) gives the bytes and the rules:
 
 54. **OO-Single's footer.** fs.md gives the order (data, metadata, a footer found from the end) but not the bytes.
     **Recommend, as built:** 32 bytes: `OOSG`, a `u16` version (0), a `u16` of flags, the data's and the
