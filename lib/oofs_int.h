@@ -161,6 +161,45 @@ int oofs_cat_bump(struct oofs *v, uint32_t id);
 /* Free both streams of a record whose fields were at d (copied first: the record is gone). */
 int oofs_free_streams(struct oofs *v, uint32_t id, uint16_t kind, const uint8_t *d);
 
+/* ---- The intent log (log.c) ---- */
+/* The log's place and size from v->hdr, and no transaction; oofs_log_off: no log in use. */
+void oofs_log_setup(struct oofs *v);
+void oofs_log_off(struct oofs *v);
+/* The log's committed transactions found, in order up to the first that fails its checks or its CRC: their
+ * sectors become log_map's, counted in v->log_replayed. */
+int  oofs_log_scan(struct oofs *v);
+/* Every committed transaction written to its place, and the log emptied (the next generation). */
+int  oofs_log_checkpoint(struct oofs *v);
+/* The log emptied without writing anything home: its header given the next generation (fsck.oofs -y, for a log
+ * that names a sector it can't). */
+int  oofs_log_reset(struct oofs *v);
+/* A read of count sectors at lba (in buf) gets the log's latest copy of any it holds. */
+int  oofs_log_overlay(struct oofs *v, uint32_t lba, uint32_t count, uint8_t *buf);
+/* A write outside a transaction makes the log's copies of its sectors stale: forgotten. */
+void oofs_log_forget(struct oofs *v, uint32_t lba, uint32_t count);
+/* A write in a transaction: to the log. OOFS_ENOSPC when the log can't hold it (tx_full). */
+int  oofs_log_write(struct oofs *v, uint32_t lba, uint32_t count, const uint8_t *buf);
+/* Open a transaction (or join the one open); close it: committed if keep (and nothing inside failed), else
+ * undone. A transaction that outgrew the log is undone, the log emptied, and OOFS_EAGAIN returned (OOFS_ENOSPC
+ * if the log was empty already): a single call runs again (OOFS_TX). */
+int  oofs_tx_begin(struct oofs *v);
+int  oofs_tx_end(struct oofs *v, int err, int keep);
+/* A public call that changes the volume, as one transaction: run again once if the log was full. */
+#define OOFS_TX(v, err, call, keep) do {                                    \
+        int tx_try_ = 0;                                                   \
+        do {                                                               \
+            err = oofs_tx_begin(v);                                        \
+            if (!err) {                                                    \
+                err = (call);                                              \
+                err = oofs_tx_end(v, err, keep);                           \
+            }                                                              \
+        } while (err == OOFS_EAGAIN && !tx_try_++);                        \
+        if (err == OOFS_EAGAIN)                                            \
+            err = OOFS_ENOSPC;                                             \
+    } while (0)
+/* Both trees' header nodes read again (mount.c). */
+int  oofs_trees_load(struct oofs *v);
+
 /* ---- fsck's findings (check.c, walk.c, own.c) ---- */
 struct oofs_chk {
     struct oofs *v;

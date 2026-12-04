@@ -126,6 +126,8 @@ int oofs_bm_free(struct oofs *v, uint32_t start, uint32_t count)
 
     if (!err && start < v->bm_hint)
         v->bm_hint = start;
+    if (!err)
+        v->tx_freed = 1;                /* not to be given to a stream's bytes until durable (log.c) */
     return err;
 }
 

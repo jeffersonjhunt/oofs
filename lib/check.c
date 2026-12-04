@@ -237,8 +237,46 @@ static int check_headers(struct chk *c, uint8_t *fix_alt, uint32_t *primary_erro
     return OOFS_OK;
 }
 
-int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
-               struct oofs_check_result *r)
+/* The intent log (F6, point 46): found from the primary header as it stands. Its transactions are written to
+ * their places with repair, as the next mount would; without, the volume is checked through them, as the next
+ * mount will see it, and nothing is written. */
+static int check_log(struct chk *c, uint8_t repair)
+{
+    struct oofs *v = c->k.v;
+    int err;
+
+    if (v->dev->sectors <= OOFS_HDR_SECTOR || oofs_hdr_read(v, OOFS_HDR_SECTOR, &v->hdr)
+        || v->hdr.copy != 0 || oofs_hdr_check(&v->hdr, v->dev->sectors, 0))
+        return OOFS_OK;                 /* the header's checks report it */
+    oofs_log_setup(v);
+    err = oofs_log_scan(v);
+    if (err == OOFS_ECORRUPT) {
+        /* a CRC that holds over homes no driver writes: not a crash's doing; the mount refuses it */
+        error(c, "the intent log names a sector it can't: not replayed", 0, 0);
+        if (repair) {
+            err = oofs_log_reset(v);
+            if (err)
+                return err;
+            fixed(c, "the intent log emptied, its transactions dropped", 0, 0);
+        }
+        oofs_log_off(v);
+        return OOFS_OK;
+    }
+    if (err || !v->log_replayed)
+        return err;
+    if (!repair) {
+        info(c, "the intent log holds %lu transactions: checked as the next mount replays them",
+             v->log_replayed, 0);
+        return OOFS_OK;
+    }
+    err = oofs_log_checkpoint(v);
+    if (!err)
+        fixed(c, "the intent log's %lu transactions written to their places", v->log_replayed, 0);
+    return err;
+}
+
+static int check_body(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
+                      struct oofs_check_result *r)
 {
     struct chk c;
     uint32_t zeros, primary_errors = 0, was;
@@ -260,6 +298,9 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
     if (!v->node || !v->node2 || v->node_size < 2 * OOFS_HDR_SIZE)
         return OOFS_EINVAL;
 
+    err = check_log(&c, repair);
+    if (err)
+        return err;
     err = check_headers(&c, &fix_alt, &primary_errors);
     if (err == OOFS_ENOTOOFS)
         return OOFS_OK;                 /* reported: no header to go on */
@@ -367,4 +408,16 @@ int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *repor
             error(&c, "the volume wasn't cleanly unmounted (CLEAN is clear)", 0, 0);
     }
     return OOFS_OK;
+}
+
+int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
+               struct oofs_check_result *r)
+{
+    int err;
+
+    if (v->mounted)
+        return OOFS_EBUSY;
+    err = check_body(v, flags, report, report_user, r);
+    oofs_log_off(v);
+    return err;
 }

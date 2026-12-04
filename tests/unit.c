@@ -41,6 +41,8 @@ static void test_crc(void)
     CHECK_EQ(oofs_crc32(0, s, 9), 0xCBF43926UL);          /* the check value of zlib's crc32 */
     CHECK_EQ(oofs_crc32(0, s, 0), 0);
     CHECK_EQ(oofs_crc32(oofs_crc32(0, s, 4), s + 4, 5), 0xCBF43926UL);
+    CHECK_EQ(oofs_crc32c(0, s, 9), 0xE3069283UL);         /* CRC-32C's check value */
+    CHECK_EQ(oofs_crc32c(oofs_crc32c(0, s, 4), s + 4, 5), 0xE3069283UL);
 }
 
 /* ---- dates ---- */

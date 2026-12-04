@@ -2,7 +2,8 @@
 """oofs-fuse's smoke test, through the kernel: make a volume, mount it, write and read files and folders with
 ordinary system calls, check what the design maps (inodes, modes, dates, names, and F5's extended attributes and
 types by extension) and what a volume refuses, unmount, and fsck.oofs clean. Also: read-only and noatime mounts,
-the image's lock, a file unlinked while open, and an unclean volume mounted again.
+the image's lock, a file unlinked while open, and the daemon killed at a few points (F6: nothing that returned is
+lost, and fsck.oofs clean after the next mount).
 
     python3 -I tests/test_fuse.py --bin build/rel
 
@@ -541,31 +542,73 @@ def kill_daemon(v):
     v.wait_free()
 
 
-def test_unclean(bindir, tmp):
-    """The daemon killed after an fsync: the volume is left without CLEAN but otherwise whole; the next mount
-    recounts the free blocks, and its clean unmount makes fsck clean. Killed with writes not yet synced, the
-    bitmap's cached sector and the header are lost (crash safety is F6's): fsck.oofs -y repairs the bitmap."""
-    v = Vol(bindir, tmp, "unclean")
-    v.mount()
-    write(v.p("before"), os.urandom(200000))
-    fsync(v.p("before"))
-    kill_daemon(v)
+def errors_of(r):
+    return [l for l in r.stdout.splitlines() + r.stderr.splitlines() if l.startswith("error:")]
+
+
+def killed_ok(v, what, files):
+    """After the daemon is killed: fsck finds only CLEAN clear (the intent log viewed as the mount will replay
+    it); the mount replays, every call that returned is there, and after a clean unmount fsck is clean."""
     r = v.fsck()
-    check(r.returncode == 4, "fsck after the kill: not clean (%d)" % r.returncode)
+    errs = errors_of(r)
+    check(r.returncode == 4 and len(errs) == 1 and "CLEAN" in errs[0],
+          "%s: fsck finds only CLEAN clear (%d: %s)" % (what, r.returncode, errs))
     r = v.mount()
-    check("not unmounted cleanly" in r.stderr, "the mount says it recounted: %r" % r.stderr)
-    check(len(read(v.p("before"))) == 200000, "the synced file is there")
+    check("not unmounted cleanly" in r.stderr and "replayed" in r.stderr, "%s: the mount says: %r" % (what, r.stderr))
+    for name, data in files.items():
+        got = read(v.p(name)) if os.path.exists(v.p(name)) else None
+        check(got == data, "%s: %s is as written (%s)" % (what, name, "missing" if got is None else len(got)))
     v.unmount()
     r = v.fsck()
-    check(r.returncode == 0, "killed after fsync, mounted, unmounted: fsck clean (%s%s)" % (r.stdout, r.stderr))
+    check(r.returncode == 0, "%s: after the mount and a clean unmount, fsck clean (%s%s)" % (what, r.stdout, r.stderr))
+
+
+def test_unclean(bindir, tmp):
+    """The daemon killed at a few points (F6): after an fsync; after writes, a rename over a file, a folder made
+    and items set with nothing synced; and in the middle of a stream of writes. A killed daemon loses nothing it
+    wrote to the image, so every call that returned is there after the next mount replays the intent log, and
+    fsck.oofs finds only CLEAN clear before it and nothing after."""
+    v = Vol(bindir, tmp, "unclean")
+    v.mount()
+    files = {"before": os.urandom(200000)}
+    write(v.p("before"), files["before"])
+    fsync(v.p("before"))
+    kill_daemon(v)
+    killed_ok(v, "killed after fsync", files)
 
     v.mount()
-    write(v.p("unsynced"), os.urandom(300000))
+    files["unsynced"] = os.urandom(300000)
+    write(v.p("unsynced"), files["unsynced"])
+    write(v.p("target.txt"), b"old")
+    write(v.p("new.txt"), b"replacement")
+    os.rename(v.p("new.txt"), v.p("target.txt"))
+    files["target.txt"] = b"replacement"
+    os.mkdir(v.p("folder"))
+    files["folder/inner"] = b"x" * 5000
+    write(v.p("folder", "inner"), files["folder/inner"])
+    os.setxattr(v.p("folder", "inner"), "user.oofs.a.CMNT", b"a comment")
+    with open(v.p("before"), "r+b") as f:
+        f.truncate(1000)
+    files["before"] = files["before"][:1000]
     kill_daemon(v)
-    r = subprocess.run([os.path.join(bindir, "fsck.oofs"), "-y", v.img], capture_output=True, text=True)
-    check(r.returncode in (0, 1), "killed before a sync: fsck -y repairs (%d: %s)" % (r.returncode, r.stdout))
-    r = v.fsck()
-    check(r.returncode == 0, "and then fsck is clean (%s)" % r.stdout)
+    killed_ok(v, "killed with nothing synced", files)
+    v.mount()
+    check(os.getxattr(v.p("folder", "inner"), "user.oofs.a.CMNT") == b"a comment", "the item set is there")
+    check(not os.path.exists(v.p("new.txt")), "the renamed file's old name is gone")
+    v.unmount()
+
+    # killed while a writer is in the middle of its writes: what it wrote may stop anywhere, the volume is whole
+    v.mount()
+    w = subprocess.Popen([sys.executable, "-I", "-c",
+                          "import os,sys\n"
+                          "p=sys.argv[1]\n"
+                          "for i in range(100000):\n"
+                          "    open(os.path.join(p, 'w%d' % (i % 50)), 'ab').write(os.urandom(3000))\n",
+                          v.mnt], stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    kill_daemon(v)
+    w.wait()
+    killed_ok(v, "killed in the middle of writes", {"before": files["before"]})
 
 
 def main():

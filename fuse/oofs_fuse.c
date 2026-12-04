@@ -236,6 +236,35 @@ static int orphans_clear(void)
     return err;
 }
 
+/* ---- Groups: one request's library calls as one transaction (F6) ---- */
+
+/* End a group: what a failed one undid may include the orphan folder it made, so fs.orphans is checked again. */
+static int group_end(int err)
+{
+    struct oofs_entry o;
+
+    err = oofs_end(&fs.v, err);
+    if (err && fs.orphans && (oofs_get(&fs.v, fs.orphans, &o) || o.kind != OOFS_KIND_FOLDER))
+        fs.orphans = 0;
+    return err;
+}
+
+/* A group that met a full intent log is tried once more, on the log the library emptied for it (OOFS_EAGAIN);
+ * a second time it is too large: ENOSPC. */
+#define GROUP(err, body)                                                    \
+    do {                                                                    \
+        int try_;                                                           \
+        for (try_ = 0; try_ < 2; try_++) {                                  \
+            oofs_begin(&fs.v);                                              \
+            body;                                                           \
+            err = group_end(err);                                           \
+            if (err != OOFS_EAGAIN)                                         \
+                break;                                                      \
+        }                                                                   \
+        if (err == OOFS_EAGAIN)                                             \
+            err = OOFS_ENOSPC;                                              \
+    } while (0)
+
 /* ---- Lookup and attributes ---- */
 
 static void op_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
@@ -315,13 +344,6 @@ static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to
             fuse_reply_err(req, attr->st_size < 0 ? EINVAL : EFBIG);
             return;
         }
-        err = oofs_open(&fs.v, e.id, &f);
-        if (!err)
-            err = oofs_truncate(&fs.v, &f, (uint32_t)attr->st_size);
-        if (err) {
-            reply_err(req, err);
-            return;
-        }
     }
     if (to_set & FUSE_SET_ATTR_MODE) {
         e.flags = fmap_chmod(e.flags, attr->st_mode);
@@ -335,12 +357,20 @@ static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to
         e.accessed = date_of(&attr->st_atim, to_set & FUSE_SET_ATTR_ATIME_NOW);
         which |= OOFS_SET_ACCESSED;
     }
-    if (which) {
-        err = oofs_set(&fs.v, e.id, which, &e);
-        if (err) {
-            reply_err(req, err);
-            return;
+    /* the size and the rest as one: all of them or none */
+    GROUP(err, {
+        err = 0;
+        if (to_set & FUSE_SET_ATTR_SIZE) {
+            err = oofs_open(&fs.v, e.id, &f);
+            if (!err)
+                err = oofs_truncate(&fs.v, &f, (uint32_t)attr->st_size);
         }
+        if (!err && which)
+            err = oofs_set(&fs.v, e.id, which, &e);
+    });
+    if (err) {
+        reply_err(req, err);
+        return;
     }
     err = oofs_get(&fs.v, (uint32_t)ino, &e);
     if (err) {
@@ -489,13 +519,16 @@ static void make(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mod
         fuse_reply_err(req, -len);
         return;
     }
-    err = oofs_create(&fs.v, (uint32_t)parent, n, (uint16_t)len, kind, &e);
-    if (!err && kind == OOFS_KIND_FILE)
-        err = oofs_type_arrived(&fs.v, e.id);  /* the type its extension gives (point 17) */
-    if (!err && !(mode & 0222)) {
-        e.flags |= OOFS_FL_LOCKED;      /* made without a write bit: locked, as vfat makes it read-only */
-        err = oofs_set(&fs.v, e.id, OOFS_SET_FLAGS, &e);
-    }
+    /* the record, its type and its lock as one: a crash leaves the entry whole or not there */
+    GROUP(err, {
+        err = oofs_create(&fs.v, (uint32_t)parent, n, (uint16_t)len, kind, &e);
+        if (!err && kind == OOFS_KIND_FILE)
+            err = oofs_type_arrived(&fs.v, e.id);  /* the type its extension gives (point 17) */
+        if (!err && !(mode & 0222)) {
+            e.flags |= OOFS_FL_LOCKED;  /* made without a write bit: locked, as vfat makes it read-only */
+            err = oofs_set(&fs.v, e.id, OOFS_SET_FLAGS, &e);
+        }
+    });
     if (!err)
         err = oofs_get(&fs.v, e.id, &e);
     if (err) {
@@ -567,7 +600,7 @@ static void op_unlink(fuse_req_t req, fuse_ino_t parent, const char *name)
     if (!err && e.kind == OOFS_KIND_FOLDER)
         err = OOFS_EISDIR;
     if (!err)
-        err = drop((uint32_t)parent, n, (uint16_t)len, &e);
+        GROUP(err, err = drop((uint32_t)parent, n, (uint16_t)len, &e));    /* the orphan folder made with it */
     fuse_reply_err(req, fmap_errno(err));
 }
 
@@ -611,7 +644,7 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
 {
     uint8_t n[OOFS_NAME_MAX], nn[OOFS_NAME_MAX];
     struct oofs_entry src, dst;
-    int len, nlen, err;
+    int len, nlen, err, replace;
 
     if (flags & RENAME_EXCHANGE) {
         fuse_reply_err(req, EINVAL);    /* the design: no exchange */
@@ -637,7 +670,8 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
         return;
     }
     err = oofs_lookup(&fs.v, (uint32_t)newparent, nn, (uint16_t)nlen, &dst);
-    if (!err && dst.id != src.id) {
+    replace = !err && dst.id != src.id;
+    if (replace) {
         /* a plain rename over an entry replaces it, as POSIX asks */
         if (flags & RENAME_NOREPLACE)
             err = OOFS_EEXIST;
@@ -647,8 +681,6 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
             err = OOFS_EISDIR;
         else if (dst.kind == OOFS_KIND_FOLDER && dst.entries)
             err = OOFS_ENOTEMPTY;
-        else
-            err = drop((uint32_t)newparent, nn, (uint16_t)nlen, &dst);
         if (err) {
             reply_err(req, err);
             return;
@@ -657,9 +689,15 @@ static void op_rename(fuse_req_t req, fuse_ino_t parent, const char *name, fuse_
         reply_err(req, err);
         return;
     }
-    err = oofs_rename(&fs.v, (uint32_t)parent, n, (uint16_t)len, (uint32_t)newparent, nn, (uint16_t)nlen);
-    if (!err && src.kind == OOFS_KIND_FILE)
-        err = oofs_type_renamed(&fs.v, src.id, n, (uint16_t)len);     /* point 42 */
+    /* the target dropped, the rename and the new name's type as one: a crash leaves the old names or the new */
+    GROUP(err, {
+        err = replace ? drop((uint32_t)newparent, nn, (uint16_t)nlen, &dst) : 0;
+        if (!err)
+            err = oofs_rename(&fs.v, (uint32_t)parent, n, (uint16_t)len, (uint32_t)newparent, nn,
+                              (uint16_t)nlen);
+        if (!err && src.kind == OOFS_KIND_FILE)
+            err = oofs_type_renamed(&fs.v, src.id, n, (uint16_t)len);     /* point 42 */
+    });
     fuse_reply_err(req, fmap_errno(err));
 }
 
@@ -1268,9 +1306,17 @@ int main(int argc, char **argv)
                 err == OOFS_EDAMAGED ? " (run fsck.oofs)" : err == OOFS_EROFS ? " (mount it with -o ro)" : "");
         return 8;
     }
+    if (fs.v.was_unclean && !fs.ro && !fs.v.log_lim) {
+        /* without an intent log nothing says the bitmap matches the records after a crash (point 50) */
+        fprintf(stderr, "oofs-fuse: %s: not unmounted cleanly, and it has no intent log: run fsck.oofs -y first, "
+                "or mount it with -o ro\n", c.image);
+        oofs_unmount(&fs.v);
+        return 8;
+    }
     if (fs.v.was_unclean)
-        fprintf(stderr, "oofs-fuse: %s: not unmounted cleanly; the free count was taken again from the bitmap"
-                " (fsck.oofs checks the rest)\n", c.image);
+        fprintf(stderr, "oofs-fuse: %s: not unmounted cleanly; %lu transactions %s from the intent log%s\n",
+                c.image, (unsigned long)fs.v.log_replayed, fs.ro ? "read through" : "replayed",
+                fs.ro ? "" : ", the free count taken again from the bitmap");
     if (!fs.ro) {
         err = orphans_clear();
         if (err) {

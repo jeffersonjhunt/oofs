@@ -4,11 +4,11 @@
  * The stream is an 8-byte header ("OOAT", version 0, the items' count) and the items, each its tag, its value's
  * length and the value, padded to an even length, in ascending order of the tags' bytes; it ends exactly after the
  * last item. Every call reads the item headers of the whole stream (scan) and refuses one that breaks a rule, so
- * that no change is ever built on a damaged stream. A set or a remove grows the stream first (all or nothing: a
- * full volume changes nothing), then moves the items after the one it changes, a node buffer at a time through
- * v->node2, then writes the item and the count, and shrinks the stream last. The record is written once, at the
- * end (oofs_file_store): length, extents, ARCHIVED cleared and the counters moved, as for the data (point 37).
- * Until F6 a crash in the middle leaves a stream fsck.oofs reports, and -y drops. */
+ * that no change is ever built on a damaged stream. A set or a remove writes the stream's new copy in a run of
+ * blocks of its own (F6: copy on write, point 47), the items before and after the one it changes copied a node
+ * buffer at a time through v->node2, then frees the old copy and writes the record once (oofs_file_store):
+ * length, extent, ARCHIVED cleared and the counters moved, as for the data (point 37); all in one transaction, so
+ * a crash leaves the old stream or the new. A full volume changes nothing. */
 #include <string.h>
 #include "oofs_int.h"
 
@@ -165,21 +165,19 @@ int oofs_attr_next(struct oofs *v, uint32_t id, const uint8_t *after, uint8_t *t
     return OOFS_OK;
 }
 
-/* Move n bytes of the stream from from to to, a node buffer at a time, from the end when they go up. The bytes
- * past limit in a sector written in part become 0: limit is the longer of the stream's old and new lengths, so
- * that a move down never zeroes bytes it has still to move. */
-static OOFS_NOINLINE int move(struct oofs *v, const struct oofs_stream *s, uint32_t from, uint32_t to, uint32_t n,
-                              uint32_t limit)
+/* Copy n bytes of stream a from from to stream b at to, a node buffer at a time; b's bytes past limit in a sector
+ * written in part become 0. */
+static OOFS_NOINLINE int copy(struct oofs *v, const struct oofs_stream *a, uint32_t from, const struct oofs_stream *b,
+                              uint32_t to, uint32_t n, uint32_t limit)
 {
-    uint32_t ch = v->node_size, c, done = 0, at;
+    uint32_t ch = v->node_size, c, done = 0;
     int err;
 
     while (done < n) {
         c = n - done < ch ? n - done : ch;
-        at = to > from ? n - done - c : done;
-        err = oofs_stream_io(v, s, from + at, c, v->node2, OOFS_IO_READ, 0);
+        err = oofs_stream_io(v, a, from + done, c, v->node2, OOFS_IO_READ, 0);
         if (!err)
-            err = oofs_stream_io(v, s, to + at, c, v->node2, OOFS_IO_WRITE, limit);
+            err = oofs_stream_io(v, b, to + done, c, v->node2, OOFS_IO_WRITE, limit);
         if (err)
             return err;
         done += c;
@@ -224,12 +222,65 @@ static int writable(struct oofs *v)
     return v->mounted == 2 ? OOFS_OK : OOFS_EROFS;
 }
 
-int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *buf, uint32_t len)
+/* The stream s (scanned into a) rewritten as a new copy in blocks of its own: its header counting count items, its
+ * bytes before at, the item tag (none for a removal), and its bytes from at + osz on; then the old copy freed and
+ * the record written (the flags in clear cleared). The new copy is one run of blocks, so that it needs no
+ * overflow records while the old one's are still there: OOFS_ENOSPC, changing nothing, if the volume has none
+ * that long. A crash leaves the old copy or the new, never a stream half moved (point 47). */
+static OOFS_NOINLINE int rewrite(struct oofs *v, const struct oofs_file *f, struct oofs_stream *s,
+                                 const struct ascan *a, uint32_t at, uint32_t osz, uint32_t count,
+                                 const uint8_t *tag, const void *buf, uint32_t len, uint16_t clear)
+{
+    struct oofs_stream ns;
+    uint32_t nsz = tag ? item_size(len) : 0, nlen, nb, start, got, tail;
+    int err = OOFS_OK;
+
+    nlen = (a->length ? a->length : OOFS_ATTR_HDR) - osz + nsz;
+    if (nlen == OOFS_ATTR_HDR)
+        nlen = 0;                       /* no item left: no stream */
+    tail = a->length ? a->length - (at + osz) : 0;
+    ns.id = f->id;
+    ns.fork = OOFS_FORK_ATTR;
+    ns.nslots = 1;
+    ns.slot = &v->slots[1];
+    ns.slot[0].start = ns.slot[0].count = 0;
+    ns.blocks = 0;
+    if (nlen) {
+        nb = oofs_len_blocks(v, nlen);
+        if (v->freed)
+            err = oofs_barrier(v);      /* blocks freed but not yet durably: log.c */
+        if (!err)
+            err = oofs_bm_alloc(v, s->slot[0].start, nb, nb, &start, &got);
+        if (err)
+            return err;
+        v->fresh = 1;
+        ns.slot[0].start = start;
+        ns.slot[0].count = nb;
+        ns.blocks = nb;
+        err = put_header(v, &ns, count, nlen);
+        if (!err && at > OOFS_ATTR_HDR)
+            err = copy(v, s, OOFS_ATTR_HDR, &ns, OOFS_ATTR_HDR, at - OOFS_ATTR_HDR, nlen);
+        if (!err && tag)
+            err = put_item(v, &ns, at, tag, buf, len, nlen);
+        if (!err && tail)
+            err = copy(v, s, at + osz, &ns, at + nsz, tail, nlen);
+        if (!err)
+            err = oofs_file_zero_tail(v, &ns, nlen, 0);
+        if (err)
+            return err;
+    }
+    err = oofs_stream_trim(v, s, 0);
+    if (!err)
+        err = oofs_file_store(v, f, &ns, nlen, clear);
+    return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
+}
+
+static int set_body(struct oofs *v, uint32_t id, const uint8_t *tag, const void *buf, uint32_t len)
 {
     struct oofs_file f;
     struct oofs_stream s;
     struct ascan a;
-    uint32_t osz = 0, nsz, at, tail, nlen, old;
+    uint32_t osz = 0, nsz, at, count;
     int err = writable(v);
 
     if (err)
@@ -245,48 +296,23 @@ int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *b
     if (a.found) {
         at = a.fpos;
         osz = item_size(a.flen);
+        count = a.count;
     } else {
         if (a.count >= OOFS_ATTR_ITEMS_MAX)
             return OOFS_ENOSPC;
         at = a.length ? a.npos : OOFS_ATTR_HDR;
-        if (!a.length)
-            nsz += OOFS_ATTR_HDR;                   /* a new stream: its header too */
+        count = a.count + 1;
     }
-    if (nsz > osz && nsz - osz > OOFS_LENGTH_MAX - a.length)
+    if (nsz > osz && nsz - osz > OOFS_LENGTH_MAX - OOFS_ATTR_HDR - a.length)
         return OOFS_EFBIG;
-    nlen = a.length - osz + nsz;
-    tail = a.length ? a.length - (at + osz) : 0;
-    old = s.blocks;
-    if (nlen > a.length) {
-        err = oofs_stream_grow(v, &s, oofs_len_blocks(v, nlen));
-        if (err) {
-            oofs_stream_trim(v, &s, old);
-            return err;
-        }
-        err = oofs_file_zero_tail(v, &s, nlen, old);
-    }
-    if (!err && tail && nsz != osz)
-        err = move(v, &s, at + osz, at + nsz, tail, nlen > a.length ? nlen : a.length);
-    if (!err && !a.length)
-        err = put_header(v, &s, 1, nlen);
-    else if (!err && !a.found)
-        err = put_header(v, &s, a.count + 1, nlen);
-    if (!err)
-        err = put_item(v, &s, at, tag, buf, len, nlen);
-    if (!err && nlen < a.length)
-        err = oofs_stream_trim(v, &s, oofs_len_blocks(v, nlen));
-    if (err)
-        return err;
-    err = oofs_file_store(v, &f, &s, nlen, 0);
-    return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
+    return rewrite(v, &f, &s, &a, at, osz, count, tag, buf, len, 0);
 }
 
-int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag)
+static int remove_body(struct oofs *v, uint32_t id, const uint8_t *tag)
 {
     struct oofs_file f;
     struct oofs_stream s;
     struct ascan a;
-    uint32_t osz, nlen, tail;
     int err = writable(v);
 
     if (err)
@@ -298,22 +324,25 @@ int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag)
         return err;
     if (!a.found)
         return OOFS_ENOENT;
-    osz = item_size(a.flen);
-    if (a.count == 1) {
-        nlen = 0;                       /* the last item: no stream */
-    } else {
-        nlen = a.length - osz;
-        tail = a.length - (a.fpos + osz);
-        err = tail ? move(v, &s, a.fpos + osz, a.fpos, tail, a.length) : OOFS_OK;
-        if (!err)
-            err = put_header(v, &s, a.count - 1, nlen);
-        if (err)
-            return err;
-    }
-    err = oofs_stream_trim(v, &s, oofs_len_blocks(v, nlen));
-    if (!err)
-        err = oofs_file_store(v, &f, &s, nlen, memcmp(tag, icon, 4) ? 0 : F_CUSTOM_ICON);
-    return err == OOFS_ENOENT ? OOFS_ECORRUPT : err;
+    return rewrite(v, &f, &s, &a, a.fpos, item_size(a.flen), a.count - 1, 0, 0, 0,
+                   memcmp(tag, icon, 4) ? 0 : F_CUSTOM_ICON);
+}
+
+/* Each a transaction (log.c) */
+int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *buf, uint32_t len)
+{
+    int err;
+
+    OOFS_TX(v, err, set_body(v, id, tag, buf, len), err == 0);
+    return err;
+}
+
+int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag)
+{
+    int err;
+
+    OOFS_TX(v, err, remove_body(v, id, tag), err == 0);
+    return err;
 }
 
 /* ---- fsck (check.c): every record's attribute stream and the flags that depend on it ---- */

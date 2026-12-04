@@ -400,7 +400,7 @@ static int folder_ok(struct oofs *v, uint32_t parent)
     return kind == OOFS_KIND_FOLDER ? OOFS_OK : OOFS_ENOTDIR;
 }
 
-int oofs_create(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, uint16_t kind,
+static int create_body(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, uint16_t kind,
                 struct oofs_entry *e)
 {
     uint8_t *r;
@@ -456,7 +456,7 @@ int oofs_create(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
     return OOFS_OK;
 }
 
-int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len)
+static int remove_body(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len)
 {
     uint8_t *r, *d;
     uint16_t rl, kind;
@@ -499,7 +499,7 @@ int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t l
     return oofs_free_streams(v, id, kind, v->crec);
 }
 
-int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,
+static int rename_body(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,
                 uint32_t new_parent, const uint8_t *new_name, uint16_t new_len)
 {
     uint8_t *r, *d, n = (uint8_t)new_len;
@@ -630,7 +630,7 @@ static int set_done(struct oofs *v, uint32_t parent, uint8_t any, uint8_t listed
     return OOFS_OK;
 }
 
-int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e)
+static int set_body(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e)
 {
     static const uint8_t icon[4] = { 'I', 'C', 'O', 'N' };
     uint8_t *r, *d, listed = 0, any;
@@ -687,4 +687,40 @@ int oofs_cat_set_codes(struct oofs *v, uint32_t id, const uint8_t *type, const u
         return err;
     listed = (uint8_t)(put4(d + R_TYPE, type, type ? 1 : 0, 1) | put4(d + R_CREATOR, creator, creator ? 1 : 0, 1));
     return set_done(v, oofs_get32le(r), listed, listed);
+}
+
+/* ---- Each a transaction (log.c) ---- */
+
+int oofs_create(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len, uint16_t kind,
+                struct oofs_entry *e)
+{
+    int err;
+
+    OOFS_TX(v, err, create_body(v, parent, name, len, kind, e), err == 0);
+    return err;
+}
+
+int oofs_remove(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len)
+{
+    int err;
+
+    OOFS_TX(v, err, remove_body(v, parent, name, len), err == 0);
+    return err;
+}
+
+int oofs_rename(struct oofs *v, uint32_t parent, const uint8_t *name, uint16_t len,
+                uint32_t new_parent, const uint8_t *new_name, uint16_t new_len)
+{
+    int err;
+
+    OOFS_TX(v, err, rename_body(v, parent, name, len, new_parent, new_name, new_len), err == 0);
+    return err;
+}
+
+int oofs_set(struct oofs *v, uint32_t id, uint8_t which, const struct oofs_entry *e)
+{
+    int err;
+
+    OOFS_TX(v, err, set_body(v, id, which, e), err == 0);
+    return err;
 }

@@ -117,6 +117,16 @@ static int accessed(struct oofs *v, const struct oofs_file *f)
     return oofs_node_write(v, &v->cat, v->path[0].node, v->node);
 }
 
+static int accessed_tx(struct oofs *v, const struct oofs_file *f)
+{
+    int err;
+
+    if (v->mounted != 2 || (v->mflags & OOFS_MOUNT_NOATIME) || f->fork != OOFS_FORK_DATA)
+        return OOFS_OK;
+    OOFS_TX(v, err, accessed(v, f), err == 0);
+    return err;
+}
+
 static int writable(struct oofs *v)
 {
     if (!v->mounted)
@@ -164,7 +174,7 @@ int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint
             return err;
     }
     *got = n;
-    return accessed(v, f);
+    return accessed_tx(v, f);
 }
 
 /* Zeros over the rest of the stream's last block, past length, when that block is new (index >= old blocks). */
@@ -180,10 +190,19 @@ int oofs_file_zero_tail(struct oofs *v, const struct oofs_stream *s, uint32_t le
     return oofs_stream_io(v, s, length - in + from, B - from, 0, OOFS_IO_ZERO, length);
 }
 
-int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *buf, uint32_t len, uint32_t *done)
+/* Before a write brings bytes inside a stream's length, a committed transaction that shrank a stream or freed
+ * blocks is made durable: else the bytes, written in place, could land in what a crash gives back to the stream
+ * that had them (the shrink lost), or to another file (the free lost). log.c sets freed at such a commit. */
+static int settle_freed(struct oofs *v)
+{
+    return v->freed ? oofs_barrier(v) : OOFS_OK;
+}
+
+static int write_body(struct oofs *v, struct oofs_file *f, uint32_t off, const void *buf, uint32_t len,
+                      uint32_t *done)
 {
     struct oofs_stream s;
-    uint32_t length, end, old, nlen;
+    uint32_t length, end, old, nlen, lim;
     int err, full = 0;
 
     *done = 0;
@@ -201,6 +220,10 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
     old = s.blocks;
     nlen = length;
     if (end > length) {
+        v->fresh = 1;                   /* bytes the record brings inside the length: on the disk before it */
+        err = settle_freed(v);
+        if (err)
+            return err;
         err = oofs_stream_grow(v, &s, oofs_len_blocks(v, end));
         if (err == OOFS_ENOSPC && (s.blocks << v->hdr.block_shift) > off
             && (s.blocks << v->hdr.block_shift) > length) {
@@ -217,7 +240,11 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
             return err;
         nlen = end;
     }
-    err = oofs_stream_io(v, &s, off, end - off, (uint8_t *)buf, OOFS_IO_WRITE, nlen);
+    /* Bytes past the new length are zeroed in a sector written in part only in a block new to the stream: in one
+     * it had, they may still be inside the length a crash goes back to (F6: the bytes are written before the
+     * transaction that shortened the file is durable) */
+    lim = old << v->hdr.block_shift;
+    err = oofs_stream_io(v, &s, off, end - off, (uint8_t *)buf, OOFS_IO_WRITE, nlen > lim ? nlen : lim);
     if (!err)
         err = oofs_file_zero_tail(v, &s, nlen, old);
     if (!err)
@@ -229,7 +256,7 @@ int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *bu
     return full ? OOFS_ENOSPC : OOFS_OK;
 }
 
-int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
+static int truncate_body(struct oofs *v, struct oofs_file *f, uint32_t length)
 {
     struct oofs_stream s;
     uint32_t was, old;
@@ -245,9 +272,13 @@ int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
         return OOFS_OK;
     old = s.blocks;
     if (length < was) {
+        v->tx_freed = 1;                /* bytes past the new length: written again only once this is durable */
         err = oofs_stream_trim(v, &s, oofs_len_blocks(v, length));
     } else {
-        err = oofs_stream_grow(v, &s, oofs_len_blocks(v, length));
+        v->fresh = 1;
+        err = settle_freed(v);
+        if (!err)
+            err = oofs_stream_grow(v, &s, oofs_len_blocks(v, length));
         if (err) {
             oofs_stream_trim(v, &s, old);
             return err;
@@ -260,6 +291,31 @@ int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
         err = oofs_file_store(v, f, &s, length, 0);
     if (!err)
         f->length = length;
+    return err;
+}
+
+/* Each a transaction (log.c): a write that fills the volume keeps what it wrote. */
+int oofs_write(struct oofs *v, struct oofs_file *f, uint32_t off, const void *buf, uint32_t len, uint32_t *done)
+{
+    uint32_t was = f->length;
+    int err;
+
+    OOFS_TX(v, err, write_body(v, f, off, buf, len, done), err == 0 || (err == OOFS_ENOSPC && *done));
+    if (v->tx_undone) {
+        *done = 0;
+        f->length = was;
+    }
+    return err;
+}
+
+int oofs_truncate(struct oofs *v, struct oofs_file *f, uint32_t length)
+{
+    uint32_t was = f->length;
+    int err;
+
+    OOFS_TX(v, err, truncate_body(v, f, length), err == 0);
+    if (v->tx_undone)
+        f->length = was;
     return err;
 }
 

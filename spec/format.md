@@ -459,10 +459,70 @@ past 2^32 − 1 to 0 is harmless.
 
 ## The intent log
 
-`log_blocks` blocks from `log_start`, reserved for crash safety (F6). In version 0 its contents are undefined, a
-driver neither reads nor writes it, and `mkfs.oofs` zeroes it. Its format, and whether it is used at all, are F6's,
-answered by the power-cut harness; the reservation is here so that a volume made now has room for it.
-Its size: 32 nodes by default, at least 16 ([point 6](#decided-at-f0)).
+`log_blocks` blocks from `log_start`, the volume's crash safety (F6; [point 46](#open-in-version-0)). Every change
+a driver makes is a *transaction*: its writes to anything but a stream's bytes (the trees' nodes, the bitmap, the
+two header copies) go to the log, and reach their places only once the transaction is whole in the log. After a
+crash, the next mount writes the log's whole transactions to their places (it *replays* them), in order, so the
+volume holds every change up to some point and none of the next. `mkfs.oofs` zeroes the log, which is an empty
+one. Its size: 32 nodes by default, at least 16 ([point 6](#decided-at-f0)); a driver may use only the first
+sectors of a larger one (the library uses at most 512, 256 KiB).
+
+The log is a run of sectors: sector 0 its header, then the transactions from sector 1, one after another, each a
+*descriptor* of *D* sectors followed by the *n* sectors it holds. *D* is the sectors a descriptor needs for the
+log's size, ⌈(24 + 4 × *S* + 4) / 512⌉ where *S* is the sectors the driver uses, so that a transaction may fill
+the log: 3 for 256 sectors, 5 for 512.
+
+The header (sector 0):
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 bytes | `magic` | `OOLG` |
+| 4 | `u16` | `version` | 0 |
+| 6 | `u16` | | reserved, 0 |
+| 8 | `u32` | `generation` | the log's generation: a transaction counts only if it has the same |
+| 12 | 496 bytes | | reserved, 0 |
+| 508 | `u32` | `crc` | CRC-32C of bytes 0-507 |
+
+A header that isn't one (all zeros, as `mkfs.oofs` leaves it) is generation 0.
+
+A descriptor (its *D* sectors as one run of bytes):
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 bytes | `magic` | `OOTX` |
+| 4 | `u16` | `version` | 0 |
+| 6 | `u16` | `desc` | *D* |
+| 8 | `u32` | `generation` | the header's |
+| 12 | `u32` | `sequence` | 0 for the first transaction of a generation, then one more each |
+| 16 | `u32` | `count` | *n*, at least 1 |
+| 20 | `u32` | | reserved, 0 |
+| 24 | *n* × `u32` | `home` | each sector's place on the volume, in the order the sectors follow; the rest 0 |
+| *D* × 512 − 4 | `u32` | `crc` | CRC-32C of the descriptor's bytes before it, then of the *n* sectors |
+
+The check is CRC-32C (Castagnoli: reflected `0x82F63B78`, start and final XOR `0xFFFFFFFF`), not the header's
+CRC-32: a CRC-32 run across a sector that ends in its own CRC-32, as a copy of the volume header does, comes out
+the same whatever that sector holds, so a header copy torn or never written would pass.
+
+**Replay.** From sector 1: a descriptor counts when its magic, version, `desc`, `generation` and `sequence` are
+the expected ones, its *n* sectors fit in the log, and its CRC holds; the first that doesn't ends the log. A home
+must be a sector of the volume from sector 2 on, outside the log; a descriptor that passes its CRC and names one
+that isn't is no crash's doing, and the mount refuses the volume (`fsck.oofs` reports it, and `-y` empties the
+log). Replaying writes each home's latest copy to its place, with a barrier before and after; then the header
+gets the next generation, which makes every transaction in the log old, and the log is empty; and a barrier
+after the header, before the next generation writes over the log: else a crash could leave the old generation's
+first transactions whole and the rest overwritten, and replay those older copies over the newer homes. A crash during a
+replay replays again: the copies are whole sectors, so writing one twice does no harm. A driver empties the log
+the same way (a *checkpoint*) when it fills, and at every unmount: a volume unmounted cleanly has an empty log. A
+read-only mount, and `fsck.oofs` without `-y`, read the volume through the log's transactions and write nothing.
+
+**Order.** A transaction needs no barrier of its own: one whose sectors didn't all reach the disk fails its CRC,
+and with it every one after. Two orders need one, before the descriptor is written: a stream's bytes that the
+transaction brings inside the stream's length (in blocks it allocated, or past the old length) are written first
+and a barrier put after them; and after a transaction that freed blocks or shrank a stream, no stream's bytes
+are brought inside a length (in new blocks or old) until a barrier has made that transaction durable: else a
+crash that loses the free or the shrink gives the new bytes, zeros of a gap among them, to the stream that had
+those places. A stream's bytes written over bytes it already had go straight to their
+place, in no order with the transactions ([point 48](#open-in-version-0)).
 
 ## A new volume
 
@@ -561,7 +621,7 @@ above states each as a rule.
 11. **The parent ID is kept once,** in the key, not again in the record's data. The design lists the parent among
     the record's fields; it is there, as the key's first four bytes.
 12. **Checksums.** The volume header has a CRC-32 in version 0; node checks are decided at F6, with the power-cut
-    harness's evidence, in the 4 bytes each node keeps for one.
+    harness's evidence, in the 4 bytes each node keeps for one. (F6 recommends none: [point 49](#open-in-version-0).)
 13. **Dates are local time,** as FAT keeps them and as the machine's clock is set; the FUSE driver converts with
     the host's zone (`vfat`'s default).
 14. **The order's choices** ([order.md](order.md)): `æ` after `å`, `ø` after `ö`, `ð` after `d`, `ß` after `s`, `þ`
@@ -791,3 +851,83 @@ was F3's: [point 32](#open-in-version-0)):
     and overflow records then freed by the passes after, as any nobody owns): its bytes are unreadable to every
     driver, as `e2fsck` drops a bad extended attribute block. F5 also found that F3's `fsck.oofs` took the root's
     attribute stream's overflow records (ID 1, under 16) for orphans, which `-y` deleted; they are the root's now.
+
+***Raised at F6*** (crash safety). decided by the owner on 2026-12-03 as recommended. F6 does what each recommends:
+
+46. **The intent log: whether, and its form.** The design gives F6 the log "if the harness shows it is needed", and
+    the spec reserved its blocks. F6's power-cut harness (`tests/crash.c`: every write of seeded runs of the model's
+    operations cut, the last write torn by sectors, and the writes since the last barrier reordered) found that
+    ordered writes can't make OOFS safe: a node is several sectors, and a torn one loses records that were
+    durable before the operation in flight (a split or a merge moves records between nodes that aren't written
+    at once); a rename changes two records that may be in two nodes, each written once; and the bitmap's sector,
+    the header and the trees' header records each change with the nodes. Against the F5 code, 39-100% of cuts per
+    operation broke a rule (fsck errors beyond leaks, lost durable files, a volume that wouldn't mount), and a
+    crash before a sync left the bitmap behind the records, which the next mount's recount took as the truth and
+    gave owned blocks out again (a cross-link: data lost, the bug F4 saw as "fsck -y repairs the bitmap").
+    **Recommend, as built:** a redo log of whole sectors, as this spec's [intent log](#the-intent-log) gives it:
+    every library call that changes the volume is one transaction, and a group of calls (`oofs_begin`,
+    `oofs_end`) is one; a sector written twice in a transaction is logged once; reads find the log's latest copy.
+    It is as small as the harness needs: no undo records (a call that fails is undone by forgetting its sectors,
+    since nothing was written in place), no per-record logging (whole sectors replay without knowing the trees),
+    and no barrier per transaction (the CRC orders them). A transaction too large for the log fails with
+    `ENOSPC` and changes nothing; one too large for what is left of it empties the log and is tried once more.
+    The library keeps each log sector's home in the context: 512 × 4 bytes, so it uses at most the log's first 512
+    sectors (the 65C816's 2 KiB). With the log, every one of the harness's cuts (some 60,000 in the long tier's
+    first run) leaves a volume that mounts, that `fsck.oofs` finds clean but for CLEAN, and that holds a state the
+    promise allows (point 48).
+47. **An attribute stream's change, made safe.** F5 changed a stream in place (point 40): grown, items moved,
+    shrunk; a crash in the middle left a stream `-y` drops, losing every item. In place can't be made atomic when
+    the moved bytes aren't logged. **Recommend, as built:** a set or a remove writes the stream's new copy in a run
+    of blocks of its own (the items before and after the change copied, the new item between), then frees the old
+    copy and writes the record, in one transaction: a crash leaves the old stream or the new. The new copy is one
+    extent, so it never needs an overflow record (whose key would be the old copy's); a volume with no free run
+    that long refuses the change with `ENOSPC` though it has the blocks scattered (an item is at most 64 KiB and
+    most streams are a few; a volume that fragmented is rare). Removing the last item frees the
+    stream. A stream F5 left in the overflow tree reads as before, and its next change moves it to one run.
+48. **The durability promise** (`include/oofs.h`, at `oofs_sync`). The spec and the design said nothing of what a
+    driver promises after a crash. **Recommend, as built:** each call (and each group) is atomic; the calls are
+    kept in order, so a crash keeps those up to some point; every call that returned before the last `oofs_sync`
+    or unmount is kept; a stream's bytes written over bytes it had are not logged, so after a crash they may be
+    the new bytes even if their call is lost (a sector at a time); appended bytes, the zeros of a gap and an
+    attribute stream's new copy reach the disk before the change that makes them part of the stream, so a stream
+    never shows bytes it wasn't given; a change too large for the log fails with `ENOSPC`. `oofs-fuse` maps
+    `fsync` (of a file or a folder) to `oofs_sync`, and makes each request that is several library calls one group:
+    a create with its type and lock, a rename over a file (the target removed or orphaned, the rename, the new
+    name's type), an unlink that makes the orphan folder, and a `setattr` of a size with other fields. A volume
+    with no log (point 19's tiny ones, and `-l 0`) has no promise: `fsck.oofs -y` repairs what a crash leaves, and
+    `oofs-fuse` refuses to mount one read-write after a crash until `fsck.oofs -y` has (point 50).
+49. **Node checks** (point 12). **Recommend: none in version 0;** the 4 bytes stay reserved, 0. The harness's
+    evidence: every torn write is either in the log, where the CRC finds it, or a home written by a replay, which
+    the next replay writes again; no cut left a node torn in place. A node check would catch only a disk's own
+    silent damage, which a CRC per node finds but can't repair, at a node write's cost of a CRC over 4 KiB on the
+    65C816. Should one come, it mustn't be a CRC-32C at a sector's end (the log's check would be blind to it, as
+    the header's CRC-32 is to a header).
+50. **A volume with no log, after a crash.** The library mounts it and recounts the free blocks from the bitmap,
+    which a crash may have left behind the records: the cross-link point 46 names. **Recommend, as built:** the
+    library mounts it as before (`fsck.oofs` and tests need it); `oofs-fuse` refuses a read-write mount of a volume
+    that has no log and wasn't unmounted cleanly, and says to run `fsck.oofs -y` first or mount it `-o ro`.
+51. **The orphan folder and the log** (point 39 left it to F6). With the log, the folder is made in the same
+    transaction as the move into it, and a crash leaves it whole or not there; the next read-write mount empties
+    it, as before. **Recommend:** keep the folder; a reserved ID as the orphans' parent would add nothing the log
+    doesn't already give, and every driver and `fsck.oofs` would have to know it.
+52. **`fsck.oofs` and the log.** **Recommend, as built:** `fsck.oofs` finds the log from the primary header; without
+    `-y` it checks the volume as the next mount will see it (through the log's transactions, reporting how many)
+    and writes nothing; with `-y` it replays them first, as a mount would, and says so. A log whose descriptor
+    passes its CRC but names a sector it can't is reported, and `-y` empties it (its transactions lost; then the
+    usual repairs). The log's blocks stay owned by the log in the bitmap; its contents are otherwise not checked
+    (point 35's "the log's contents" now means this).
+53. **What the log costs, and what would cut it.** Measured at F6 against F5's code: the harness's operations
+    write about 25% more sectors and make about 80% more write calls (each call's sectors go to the log and then
+    home at a checkpoint; a descriptor each); synced after each operation, 16% more sectors and 14% fewer
+    barriers. Two costs show in time: a barrier before every transaction that appends (an `fsync` of the image
+    under `oofs-fuse`), and a read's search of the log's homes (up to 512, one by one). Under `oofs-fuse` in the
+    container, fsx took 13 s and building cc65 on a volume 496 s, against 5 s and 277 s at F4's last full run (the
+    machine busier this time, so a rough figure); the model test's quick run 1.0 s rather than F5's 0.36, and its
+    long run 376 s rather than 282 (no barriers there: the search). **Recommend, not built:** (a) defer a
+    descriptor that needs a barrier, and every one after it, to the next barrier the driver puts anyway (a sync,
+    a checkpoint, a reuse of freed blocks): a barrier, the descriptors, a barrier. The promise is unchanged (a
+    call is durable at the next `oofs_sync`), but the harness's allowed states then widen to the transactions
+    since the barrier before last, a weaker check; (b) a small index of the log's homes (a 64-byte bitmap of
+    home sectors modulo 512 would answer most reads "not in the log" at once). Both are the library's inside,
+    not the format's; the owner decides whether F6's cost is worth them now or after F7.
+

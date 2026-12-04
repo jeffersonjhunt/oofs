@@ -388,9 +388,17 @@ int oofs_stream_grow(struct oofs *v, struct oofs_stream *s, uint32_t nb)
             if (err)
                 return err;
         }
+        if (v->freed) {
+            /* blocks freed by a transaction not yet durable may be among those taken: that transaction is
+             * made durable before a stream's bytes are written over them (log.c) */
+            err = oofs_barrier(v);
+            if (err)
+                return err;
+        }
         err = take(v, t.end ? t.end : v->bm_hint, nb - s->blocks, &start, &got);
         if (err)
             return err;
+        v->fresh = 1;               /* its bytes reach the disk before the transaction (log.c) */
         err = oofs_stream_add(v, s, start, got);
         if (err) {
             oofs_bm_free(v, start, got);
@@ -462,8 +470,8 @@ int oofs_stream_trim(struct oofs *v, struct oofs_stream *s, uint32_t nb)
 
 /* ---- A stream's bytes ---- */
 
-int oofs_stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, uint32_t n, uint8_t *buf,
-                   uint8_t mode, uint32_t limit)
+static int stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, uint32_t n, uint8_t *buf,
+                     uint8_t mode, uint32_t limit)
 {
     uint8_t bs = v->hdr.block_shift, ss = (uint8_t)(bs - OOFS_SECTOR_SHIFT);
     uint32_t blk, run, lba, secs, adv, at, sp, lim;
@@ -520,4 +528,17 @@ int oofs_stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, ui
             buf += adv;
     }
     return OOFS_OK;
+}
+
+/* A stream's bytes go to their place, never to the intent log (log.c): v->direct while they are written. */
+int oofs_stream_io(struct oofs *v, const struct oofs_stream *s, uint32_t pos, uint32_t n, uint8_t *buf,
+                   uint8_t mode, uint32_t limit)
+{
+    uint8_t was = v->direct;
+    int err;
+
+    v->direct = 1;
+    err = stream_io(v, s, pos, n, buf, mode, limit);
+    v->direct = was;
+    return err;
 }
