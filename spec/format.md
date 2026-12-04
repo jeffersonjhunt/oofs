@@ -945,4 +945,14 @@ was F3's: [point 32](#open-in-version-0)):
     CRC-32C (computed a nibble at a time: half the model's quick run, a twelfth of its long). **Recommend next:**
     (a), deferred descriptors, still open; and, cheaper and outside the promise altogether, a CRC-32C table of a
     byte at a time (1 KiB of constants).
+    **F6c built the table:** CRC-32C a byte at a time from 256 constants (1 KiB, read-only, checked in with its
+    generator, `tools/gen_crc32c.py`, which checks it), the same function and results: the format, the order, the
+    barriers and the promise are F6b's, and a volume with a live log is the same bytes from either. The library's
+    objects grew by 948 bytes on the host (78,227 to 79,175). On the host the CRC-32C takes 1.8 ns a byte rather
+    than 3.3. Measured against F6b, interleaved on one machine: the model test's quick run 1.23 s rather than 1.50
+    (sanitizers; 0.66 rather than 0.89 at -Os), its long run 316 and 315 s rather than 347 and 331; the CRC-32C
+    is now about a fifth of the quick run by gprof's count (two fifths before). Under `oofs-fuse` no difference
+    shows: fsx 9-13 s either way, and four cc65 builds each, 420-583 s with F6c and 432-471 s with F6b, on a
+    machine whose load went from 3 to 10 during them, so the spread is the machine's. **The barriers remain the
+    largest cost** there; (a), deferred descriptors, is the next to cut them, still open.
 
