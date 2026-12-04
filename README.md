@@ -349,6 +349,10 @@ From the design, so that the code that runs on Linux is the code that runs on th
 
 - **C99, without floating point, variable-length arrays or recursion.** B-tree walks keep their path in an array
   bounded by the tree's largest depth (16: [format.md](spec/format.md#b-tree-nodes)).
+- **`int` may be 16 bits** (the 65C816's compilers): a `uint16_t` then doesn't widen to `int`, so comparing it with
+  an `int` compares unsigned, and a signed counter that goes below 0 never ends a loop. Cast the `uint16_t` to `int`
+  (or count with unsigned types) where a signed value meets one; and no `int` holds more than 16 bits' worth. OODOS's
+  S1 trial (oodos `test/s1`, 2026-12-04) builds the library with a 16-bit `int` and found two such loops in `node.c`.
 - **No `malloc` in the library.** The caller gives it a context holding its buffers (the cache, the node buffers);
   the Linux frontends may allocate around it.
 - **Bytes on disk go through accessors** (`get16le`, `put32le`), never a struct laid over a buffer, which a host's

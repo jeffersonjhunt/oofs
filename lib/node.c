@@ -69,7 +69,7 @@ int oofs_nd_insert(uint8_t *b, uint16_t N, uint16_t i, const uint8_t *rec, uint1
     end = oofs_nd_off(b, N, n);
     memmove(b + start + len, b + start, end - start);
     memcpy(b + start, rec, len);
-    for (j = n; j >= i; j--)
+    for (j = n; j >= (int)i; j--)
         set_off(b, N, (uint16_t)(j + 1), (uint16_t)(oofs_nd_off(b, N, (uint16_t)j) + len));
     oofs_put16le(b + 10, (uint16_t)(n + 1));
     return OOFS_OK;
@@ -106,7 +106,7 @@ void oofs_nd_move(uint8_t *src, uint16_t from, uint16_t cnt, uint8_t *dst, uint1
         return;
     memmove(dst + start + bytes, dst + start, end - start);
     memcpy(dst + start, src + s0, bytes);
-    for (j = dn; j >= at; j--)
+    for (j = dn; j >= (int)at; j--)
         set_off(dst, N, (uint16_t)(j + cnt), (uint16_t)(oofs_nd_off(dst, N, (uint16_t)j) + bytes));
     for (k = 0; k < cnt; k++)
         set_off(dst, N, (uint16_t)(at + k), (uint16_t)(start + oofs_nd_off(src, N, (uint16_t)(from + k)) - s0));
