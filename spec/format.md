@@ -518,8 +518,10 @@ read-only mount, and `fsck.oofs` without `-y`, read the volume through the log's
 **Order.** A transaction needs no barrier of its own: one whose sectors didn't all reach the disk fails its CRC,
 and with it every one after. Two orders need one, before the descriptor is written: a stream's bytes that the
 transaction brings inside the stream's length (in blocks it allocated, or past the old length) are written first
-and a barrier put after them; and a block freed by a transaction is given to a stream's bytes only after a
-barrier has made that transaction durable. A stream's bytes written over bytes it already had go straight to their
+and a barrier put after them; and after a transaction that freed blocks or shrank a stream, no stream's bytes
+are brought inside a length (in new blocks or old) until a barrier has made that transaction durable: else a
+crash that loses the free or the shrink gives the new bytes, zeros of a gap among them, to the stream that had
+those places. A stream's bytes written over bytes it already had go straight to their
 place, in no order with the transactions ([point 48](#open-in-version-0)).
 
 ## A new volume
@@ -916,7 +918,7 @@ was F3's: [point 32](#open-in-version-0)):
     (point 35's "the log's contents" now means this).
 53. **What the log costs, and what would cut it.** Measured at F6 against F5's code: the harness's operations
     write about 25% more sectors and make about 80% more write calls (each call's sectors go to the log and then
-    home at a checkpoint; a descriptor each); synced after each operation, 16% more sectors and a fifth fewer
+    home at a checkpoint; a descriptor each); synced after each operation, 16% more sectors and 14% fewer
     barriers. Two costs show in time: a barrier before every transaction that appends (an `fsync` of the image
     under `oofs-fuse`), and a read's search of the log's homes (up to 512, one by one). Under `oofs-fuse` in the
     container, fsx took 13 s and building cc65 on a volume 496 s, against 5 s and 277 s at F4's last full run (the

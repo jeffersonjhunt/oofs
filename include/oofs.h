@@ -276,8 +276,8 @@ struct oofs {
     uint16_t tx_depth;              /* transactions open: a group's and its calls' */
     int16_t  tx_err;                /* the first error of a call inside a group */
     uint8_t  tx_full;               /* the open transaction outgrew the log */
-    uint8_t  tx_freed;              /* it freed blocks */
-    uint8_t  freed;                 /* blocks freed by transactions committed since the last barrier */
+    uint8_t  tx_freed;              /* it freed blocks, or shrank a stream */
+    uint8_t  freed;                 /* a transaction committed since the last barrier freed blocks or shrank a stream */
     uint8_t  fresh;                 /* the open transaction wrote stream bytes it brings inside a length */
     uint8_t  direct;                /* the write in hand is a stream's bytes: to their place, not the log */
     uint8_t  tx_undone;             /* the last transaction closed was undone */

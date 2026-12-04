@@ -20,9 +20,9 @@
  * and the mount replays the transactions in order up to the first that fails, so a crash keeps the calls up to
  * some point, each whole. Two orders need one: a stream's bytes that the transaction brings inside its length (in
  * blocks it allocated, or past the old length in the last) must be on the disk before the descriptor (fresh),
- * and blocks freed by a committed
- * transaction may be given to a stream's bytes only once that transaction is durable (freed). oofs_sync is a
- * barrier.
+ * and after a committed transaction that freed blocks or shrank a stream, no stream's bytes are brought inside a
+ * length (nor blocks given to them) until a barrier has made it durable (freed): else a crash that loses it could
+ * hand the bytes to the stream or file that had those places. oofs_sync is a barrier.
  *
  * The context keeps each log sector's home (log_map, OOFS_LOG_SLOTS of them, 2 KiB): the library uses the log's
  * first OOFS_LOG_SLOTS sectors at most. */

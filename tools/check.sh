@@ -56,6 +56,7 @@ if [ "$long" = 1 ]; then
     build/rel/model -r 20 -n 40000 -s 1000
     build/rel/crash -r 40 -n 60 -s 1000
     build/rel/crash -r 20 -n 400 -c 400 -s 2000
+    build/rel/crash -r 20 -n 60 -s 91357           # a shrink then a write past the end, reordered (F6)
     build/san/fuzz -t 600 -s "$(date +%s)"
 fi
 

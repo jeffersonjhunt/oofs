@@ -190,6 +190,14 @@ int oofs_file_zero_tail(struct oofs *v, const struct oofs_stream *s, uint32_t le
     return oofs_stream_io(v, s, length - in + from, B - from, 0, OOFS_IO_ZERO, length);
 }
 
+/* Before a write brings bytes inside a stream's length, a committed transaction that shrank a stream or freed
+ * blocks is made durable: else the bytes, written in place, could land in what a crash gives back to the stream
+ * that had them (the shrink lost), or to another file (the free lost). log.c sets freed at such a commit. */
+static int settle_freed(struct oofs *v)
+{
+    return v->freed ? oofs_barrier(v) : OOFS_OK;
+}
+
 static int write_body(struct oofs *v, struct oofs_file *f, uint32_t off, const void *buf, uint32_t len,
                       uint32_t *done)
 {
@@ -213,6 +221,9 @@ static int write_body(struct oofs *v, struct oofs_file *f, uint32_t off, const v
     nlen = length;
     if (end > length) {
         v->fresh = 1;                   /* bytes the record brings inside the length: on the disk before it */
+        err = settle_freed(v);
+        if (err)
+            return err;
         err = oofs_stream_grow(v, &s, oofs_len_blocks(v, end));
         if (err == OOFS_ENOSPC && (s.blocks << v->hdr.block_shift) > off
             && (s.blocks << v->hdr.block_shift) > length) {
@@ -261,10 +272,13 @@ static int truncate_body(struct oofs *v, struct oofs_file *f, uint32_t length)
         return OOFS_OK;
     old = s.blocks;
     if (length < was) {
+        v->tx_freed = 1;                /* bytes past the new length: written again only once this is durable */
         err = oofs_stream_trim(v, &s, oofs_len_blocks(v, length));
     } else {
         v->fresh = 1;
-        err = oofs_stream_grow(v, &s, oofs_len_blocks(v, length));
+        err = settle_freed(v);
+        if (!err)
+            err = oofs_stream_grow(v, &s, oofs_len_blocks(v, length));
         if (err) {
             oofs_stream_trim(v, &s, old);
             return err;
