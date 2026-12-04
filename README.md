@@ -139,6 +139,32 @@ by line, every problem: the flag, the type and creator against the registry, the
 `COMMAND`'s `.816` and each module present and of type `X816`, `DOCTYPE`'s extensions, icons and role, and every
 type and `class:` named registered. It changes nothing; `-m` sets `BUNDLE`, `APPL` and INFO's creator first.
 
+## Installing on Linux
+
+The tools need a C99 compiler and `make`; `oofs-fuse` needs libfuse 3 as well, its headers to build and its
+`fusermount3` to mount as a user.
+
+```sh
+sudo apt install build-essential pkg-config libfuse3-dev fuse3      # Debian, Ubuntu
+sudo dnf install gcc make pkgconf-pkg-config fuse3-devel fuse3      # Fedora
+sudo pacman -S base-devel fuse3                                     # Arch
+
+make && make fuse                  # the tools and oofs-fuse, in build/rel (and the sanitizer build in build/san)
+tools/check.sh                     # optional: every test, a few seconds
+sudo make install                  # mkfs.oofs, fsck.oofs, oofs and oofs-fuse into /usr/local/bin
+make install PREFIX=$HOME/.local   # or for one user, into ~/.local/bin, no sudo
+sudo make uninstall                # takes them out again (the same PREFIX)
+```
+
+`make install` installs the `-Os` build (`build/rel`). Without libfuse 3's headers, `make fuse` fails and
+`make install` installs the other three tools and says that `oofs-fuse` wasn't; the `oofs` command reads and
+writes a volume without FUSE. `DESTDIR` works as usual, for packaging.
+
+Mounting needs `/dev/fuse` (every current distribution has it) and nothing more: an ordinary user mounts on a
+folder they own, and only that user sees the files. To let other users in, add `user_allow_other` to
+`/etc/fuse.conf` (as root) and mount with `-o allow_other`, which `oofs-fuse` passes to libfuse; the kernel still
+checks the permissions that `uid`, `gid` and `umask` give.
+
 ## Mounting on Linux
 
 ```sh

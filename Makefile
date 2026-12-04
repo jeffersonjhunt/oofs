@@ -6,6 +6,9 @@
 #   make size       the library's object sizes (-Os)
 #   make fuse       oofs-fuse, both builds: needs libfuse 3 (pkg-config fuse3); tools/fuse-check.sh builds it in
 #                   a container
+#   make install    the tools from build/rel into $(DESTDIR)$(PREFIX)/bin (PREFIX /usr/local): mkfs.oofs, fsck.oofs,
+#                   oofs, and oofs-fuse if make fuse has built it
+#   make uninstall  takes them out again
 #   make clean
 #
 # A plain Makefile: a C library, three tools and their tests need nothing CMake adds.
@@ -41,7 +44,7 @@ BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(B)/oofs $(TESTS:%=$(B)/%) $(B)/fmap 
 FUSE_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags fuse3))
 FUSE_LIBS   = $(shell pkg-config --libs fuse3)
 
-.PHONY: all bins test size clean fuse fusebin
+.PHONY: all bins test size clean fuse fusebin install uninstall
 all:
 	$(MAKE) --no-print-directory VARIANT=rel bins
 	$(MAKE) --no-print-directory VARIANT=san bins
@@ -84,6 +87,21 @@ $(B)/fuzz $(B)/single: $(B)/%: $(B)/tests/%.o $(TOOL_OBJ) $(B)/libhost.a $(B)/li
 # fuse/fmap.c (names, errors, dates and modes between Linux and the volume) needs no libfuse: tested here.
 $(B)/fmap: $(B)/tests/fmap.o $(B)/fuse/fmap.o $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
+
+PREFIX  ?= /usr/local
+BINDIR  := $(DESTDIR)$(PREFIX)/bin
+TOOLS   := mkfs.oofs fsck.oofs oofs
+
+# The -Os build's tools; oofs-fuse only if make fuse has built it (it needs libfuse 3's headers).
+install:
+	$(MAKE) --no-print-directory VARIANT=rel build/rel/mkfs.oofs build/rel/fsck.oofs build/rel/oofs
+	install -d $(BINDIR)
+	install -m 755 $(TOOLS:%=build/rel/%) $(BINDIR)
+	@if [ -x build/rel/oofs-fuse ]; then install -m 755 build/rel/oofs-fuse $(BINDIR); \
+	 else echo "make install: oofs-fuse not built (make fuse first, with libfuse 3's headers): not installed"; fi
+
+uninstall:
+	rm -f $(TOOLS:%=$(BINDIR)/%) $(BINDIR)/oofs-fuse
 
 fuse:
 	$(MAKE) --no-print-directory VARIANT=rel fusebin
