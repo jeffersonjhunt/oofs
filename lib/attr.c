@@ -45,6 +45,28 @@ static uint32_t item_size(uint32_t len)
     return OOFS_ATTR_HDR + len + (len & 1);
 }
 
+int oofs_attr_hdr_check(const uint8_t *b, uint32_t length, uint16_t *count)
+{
+    if (length < OOFS_ATTR_HDR + OOFS_ATTR_HDR || memcmp(b, magic, 4) || oofs_get16le(b + 4) != 0)
+        return OOFS_ECORRUPT;
+    *count = oofs_get16le(b + 6);
+    return OOFS_OK;
+}
+
+int oofs_attr_item_check(const uint8_t *b, const uint8_t *prev, uint32_t pos, uint32_t length, uint32_t *len)
+{
+    uint32_t n;
+
+    if (pos > length || length - pos < OOFS_ATTR_HDR)
+        return OOFS_ECORRUPT;
+    n = oofs_get32le(b + 4);
+    if (!oofs_attr_tag_ok(b) || (prev && memcmp(b, prev, 4) <= 0) || n > OOFS_ATTR_MAX
+        || item_size(n) > length - pos)
+        return OOFS_ECORRUPT;
+    *len = n;
+    return OOFS_OK;
+}
+
 /* Read the stream's item headers, all of them, looking for key: OOFS_ECORRUPT if the stream breaks a rule. The
  * header's count is left in a->items for the caller to compare; strict (fsck's) also reads each pad byte. */
 static OOFS_NOINLINE int scan_items(struct oofs *v, const struct oofs_stream *s, const uint8_t *key,
@@ -52,6 +74,7 @@ static OOFS_NOINLINE int scan_items(struct oofs *v, const struct oofs_stream *s,
 {
     uint8_t b[OOFS_ATTR_HDR], prev[4];
     uint32_t pos = OOFS_ATTR_HDR, len;
+    uint16_t items;
     int err, c;
 
     a->count = 0;
@@ -64,19 +87,19 @@ static OOFS_NOINLINE int scan_items(struct oofs *v, const struct oofs_stream *s,
     err = oofs_stream_io(v, s, 0, OOFS_ATTR_HDR, b, OOFS_IO_READ, 0);
     if (err)
         return err;
-    if (memcmp(b, magic, 4) || oofs_get16le(b + 4) != 0)
-        return OOFS_ECORRUPT;
-    a->items = oofs_get16le(b + 6);
+    err = oofs_attr_hdr_check(b, a->length, &items);
+    if (err)
+        return err;
+    a->items = items;
     while (pos < a->length) {
         if (a->length - pos < OOFS_ATTR_HDR)
             return OOFS_ECORRUPT;
         err = oofs_stream_io(v, s, pos, OOFS_ATTR_HDR, b, OOFS_IO_READ, 0);
         if (err)
             return err;
-        len = oofs_get32le(b + 4);
-        if (!oofs_attr_tag_ok(b) || (a->count && memcmp(b, prev, 4) <= 0) || len > OOFS_ATTR_MAX
-            || item_size(len) > a->length - pos)
-            return OOFS_ECORRUPT;
+        err = oofs_attr_item_check(b, a->count ? prev : 0, pos, a->length, &len);
+        if (err)
+            return err;
         if (strict && (len & 1)) {
             err = oofs_stream_io(v, s, pos + OOFS_ATTR_HDR + len, 1, b + 4, OOFS_IO_READ, 0);
             if (err)

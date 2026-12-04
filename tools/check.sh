@@ -19,7 +19,7 @@ step() { printf '\n== %s\n' "$*"; }
 step "build (rel -Os, san -fsanitize=address,undefined)"
 make --no-print-directory -s all
 
-step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), metadata (meta), the intent log (log), oofs-fuse's mapping (fmap)"
+step "unit tests: the base (unit), the nodes, B-tree and catalog (btree), streams and files (files), metadata (meta), the intent log (log), oofs-fuse's mapping (fmap), OO-Single, the manifest and the bundle check (single)"
 build/rel/unit
 build/san/unit
 build/rel/btree
@@ -32,8 +32,10 @@ build/rel/log
 build/san/log
 build/rel/fmap
 build/san/fmap
+build/rel/single
+build/san/single
 
-step "model test (seeded: liboofs against a model in memory) and fuzzer (damaged images, sanitizer build)"
+step "model test (seeded: liboofs against a model in memory) and fuzzer (damaged images and OO-Single files, sanitizer build)"
 build/san/model -r 2 -n 3000
 build/san/fuzz -i 3000
 
@@ -41,9 +43,11 @@ step "power cuts (seeded: every write of short runs cut, torn and reordered; the
 build/rel/crash -r 8 -n 40
 build/san/crash -r 1 -n 40
 
-step "tool tests: mkfs.oofs, fsck.oofs, the golden images"
+step "tool tests: mkfs.oofs, fsck.oofs, the golden images; oofs"
 python3 -I tests/test_tools.py --bin build/rel
 python3 -I tests/test_tools.py --bin build/san
+python3 -I tests/test_oofs.py --bin build/rel
+python3 -I tests/test_oofs.py --bin build/san
 
 step "order tables, registry and the CRC-32C table"
 python3 -I tools/check_order.py

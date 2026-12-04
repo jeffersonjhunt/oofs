@@ -22,9 +22,18 @@
  * an iteration). And where the first fsck finds nothing wrong, the library must keep it so: no call may fail with
  * OOFS_ECORRUPT or OOFS_EIO, and fsck after the changes must find it clean.
  *
+ * F7: every fourth iteration unpacks a damaged OO-Single file instead (oofs's unpack, cmd/osg.c). Three are packed
+ * from the seeds (a whole volume of folders and items, one with files of data, and a folder), then damaged (bits,
+ * bytes, the footers' and metadata's fields set to telling values, the file cut short or grown, runs copied or
+ * zeroed), and mostly given good CRCs again, every entry's, so that the damage reaches the walk behind them. Each
+ * is unpacked into a folder of a clean volume: it must be refused with a reason or unpack whole, never crash or
+ * hang, never change anything outside that folder (the root's entries as they were, the folder holding nothing
+ * after a refusal and one entry after an unpack), and leave the volume clean to fsck.
+ *
  *   fuzz [-s seed] [-i iterations] [-t seconds] [-x iteration] [-v]
  *
- * -x runs one iteration and writes its damaged image to fuzz-<iteration>.img, to reproduce a finding. */
+ * -x runs one iteration and writes its damaged image to fuzz-<iteration>.img (or its OO-Single file to
+ * fuzz-<iteration>.oos), to reproduce a finding. */
 #define _POSIX_C_SOURCE 200809L
 #include <signal.h>
 #include <stdio.h>
@@ -35,6 +44,7 @@
 #include "oofs.h"
 #include "oofs_int.h"
 #include "oofs_host.h"
+#include "tool.h"
 
 #define NSEEDS      8
 #define MAXREG      24
@@ -57,7 +67,7 @@ static struct oofs_hostclock clk = { 1, { 2026, 12, 3, 10, 0, 0 } };
 static struct oofs_ramdev ram;
 static struct oofs v;
 static uint64_t rng;
-static unsigned long iter, findings, n_clean, n_ro, n_rw, n_fixed;
+static unsigned long iter, findings, n_clean, n_ro, n_rw, n_fixed, n_osg, n_osg_ok;
 static volatile sig_atomic_t alarm_iter;
 static int verbose;
 
@@ -564,6 +574,280 @@ static void one(const struct seed *s, int dump)
         finding("fsck -y left errors on a volume it found clean", (long)r2.errors);
 }
 
+/* ---- OO-Single files (F7) ---- */
+
+struct blob {
+    uint8_t *p;
+    uint32_t len, cap;
+};
+
+static struct blob arch[3];
+static uint8_t *timg;                   /* the clean volume an OO-Single file is unpacked onto */
+#define TSEC 4096u
+
+static int blob_put(void *user, const void *b, uint32_t n)
+{
+    struct blob *x = user;
+
+    if (x->len + n > x->cap) {
+        x->cap = (x->len + n) * 2;
+        x->p = realloc(x->p, x->cap);
+        if (!x->p)
+            abort();
+    }
+    memcpy(x->p + x->len, b, n);
+    x->len += n;
+    return 0;
+}
+
+static int blob_get(void *user, uint64_t off, void *b, uint32_t n)
+{
+    struct blob *x = user;
+
+    if (off > x->len || n > x->len - off)
+        return OOFS_EIO;
+    memcpy(b, x->p + off, n);
+    return 0;
+}
+
+/* Pack entry id of seed s into a. */
+static void pack_seed(const struct seed *s, uint32_t id, struct blob *a)
+{
+    struct oofs_entry e;
+    struct osg_out out;
+    char why[600];
+
+    ram.dev.sectors = s->sectors;
+    memcpy(ram.data, s->img, (size_t)s->sectors * 512);
+    oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
+    out.put = blob_put;
+    out.user = a;
+    if (oofs_mount(&v, OOFS_MOUNT_RDONLY) || oofs_get(&v, id, &e) || osg_pack(&v, &e, &out, why, sizeof why))
+        abort();
+    oofs_unmount(&v);
+}
+
+static void make_osg_seeds(void)
+{
+    struct oofs_mkfs_opts o;
+    struct oofs_entry e, f;
+
+    pack_seed(&seeds[2], OOFS_ID_ROOT, &arch[0]);            /* folders, long names, items, CUSTOM_ICON */
+    pack_seed(&seeds[5], OOFS_ID_ROOT, &arch[1]);            /* files of data */
+    /* the first folder of the deep tree that holds something, with all in it */
+    ram.dev.sectors = seeds[0].sectors;
+    memcpy(ram.data, seeds[0].img, (size_t)seeds[0].sectors * 512);
+    oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
+    if (oofs_mount(&v, OOFS_MOUNT_RDONLY))
+        abort();
+    e.id = 0;
+    for (f.id = 0; oofs_readdir(&v, OOFS_ID_ROOT, f.id ? &f : 0, &f) == OOFS_OK; )
+        if (f.kind == OOFS_KIND_FOLDER && f.entries) {
+            e = f;
+            break;
+        }
+    oofs_unmount(&v);
+    if (e.id)
+        pack_seed(&seeds[0], e.id, &arch[2]);
+    if (!arch[2].len)
+        abort();
+    /* the target: a new 2 MiB volume of 2 KiB nodes, a folder to unpack into and a file beside it */
+    memset(ram.data, 0, (size_t)TSEC * 512);
+    ram.dev.sectors = TSEC;
+    oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
+    memset(&o, 0, sizeof o);
+    o.total_blocks = TSEC >> 1;
+    o.block_shift = 10;
+    o.node_shift = 11;
+    o.log_nodes = 16;
+    o.name = (const uint8_t *)"Target";
+    o.name_length = 6;
+    if (oofs_mkfs(&v, &o) || oofs_mount(&v, 0)
+        || oofs_create(&v, OOFS_ID_ROOT, (const uint8_t *)"target", 6, OOFS_KIND_FOLDER, &e)
+        || oofs_create(&v, OOFS_ID_ROOT, (const uint8_t *)"keep.txt", 8, OOFS_KIND_FILE, &e) || oofs_unmount(&v))
+        abort();
+    timg = malloc((size_t)TSEC * 512);
+    if (!timg)
+        abort();
+    memcpy(timg, ram.data, (size_t)TSEC * 512);
+}
+
+/* Make every CRC of the entry ending at end good again, its entries' first (a test's walk: recursion, bounded).
+ * Where the entry begins, or end if it can't be walked. */
+static uint32_t fix_crcs(uint8_t *b, uint32_t start, uint32_t end, int depth)
+{
+    uint32_t d, m, total, s, pos, ms;
+    uint8_t *f;
+
+    if (depth > TOOL_DEPTH + 4 || end - start < OOFS_OSG_FOOTER)
+        return end;
+    f = b + end - OOFS_OSG_FOOTER;
+    if (memcmp(f, "OOSG", 4))
+        return end;
+    d = oofs_get32le(f + 8);
+    m = oofs_get32le(f + 12);
+    total = d + m + OOFS_OSG_FOOTER;
+    if (d > end - start || m > end - start || total > end - start || total < d)
+        return end;
+    s = end - total;
+    if (m >= OOFS_OSG_FIXED && oofs_get16le(b + s + d) == OOFS_KIND_FOLDER)
+        for (pos = s + d; pos > s; pos = ms) {
+            ms = fix_crcs(b, s, pos, depth + 1);
+            if (ms == pos)
+                break;
+        }
+    oofs_put32le(f + 16, oofs_crc32c(0, b + s, d));
+    oofs_put32le(f + 20, oofs_crc32c(0, b + s + d, m));
+    oofs_put32le(f + 28, oofs_crc32c(0, f, 28));
+    return s;
+}
+
+static void mutate_osg(struct blob *a)
+{
+    static const uint32_t tell[] = { 0, 1, 2, 31, 32, 59, 60, 61, 0x7FFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFE0UL };
+    uint32_t off, n, k, hits[64], nh = 0;
+
+    for (off = 0; off + 4 <= a->len && nh < 64; off++)
+        if (!memcmp(a->p + off, "OOSG", 4))
+            hits[nh++] = off;
+    switch (rnd(9)) {
+    case 0:
+        if (a->len)
+            a->p[rnd(a->len)] ^= (uint8_t)(1u << rnd(8));
+        break;
+    case 1:
+        if (a->len)
+            a->p[rnd(a->len)] = (uint8_t)rnd(256);
+        break;
+    case 2: case 3:                     /* a footer's field: version, flags, the lengths, the CRCs */
+        if (nh && (off = hits[rnd(nh)]) + 32 <= a->len) {
+            k = 4 + 2 * rnd(12);
+            n = tell[rnd(sizeof tell / sizeof tell[0])];
+            if (rnd(2))
+                n = oofs_get32le(a->p + off + (k & ~3u)) + rnd(5) - 2;
+            if (k < 8)
+                oofs_put16le(a->p + off + k, (uint16_t)n);
+            else
+                oofs_put32le(a->p + off + (k & ~3u), n);
+        }
+        break;
+    case 4:                             /* the metadata's fields: kind, flags, the dates, the name's length */
+        if (nh && (off = hits[rnd(nh)]) + 32 <= a->len) {
+            uint32_t m = oofs_get32le(a->p + off + 12);
+            static const uint8_t at[] = { 0, 2, 12, 16, 52, 54, 56 };
+            if (m >= OOFS_OSG_FIXED && m <= off) {
+                k = at[rnd(sizeof at)];
+                n = tell[rnd(sizeof tell / sizeof tell[0])];
+                if (k == 12 || k == 16 || k == 56)
+                    oofs_put32le(a->p + off - m + k, rnd(2) ? n : oofs_get32le(a->p + off - m + k) + rnd(5) - 2);
+                else
+                    oofs_put16le(a->p + off - m + k, (uint16_t)(rnd(2) ? n : oofs_get16le(a->p + off - m + k) + rnd(5) - 2));
+            }
+        }
+        break;
+    case 5:                             /* cut short */
+        a->len = rnd(a->len + 1);
+        break;
+    case 6:                             /* grown */
+        n = rnd(80);
+        for (k = 0; k < n; k++) {
+            uint8_t c = (uint8_t)rnd(256);
+            blob_put(a, &c, 1);
+        }
+        break;
+    case 7: case 8:                     /* a run copied, or zeroed */
+        if (a->len > 2) {
+            uint32_t from = rnd(a->len), to = rnd(a->len), len = 1 + rnd(200);
+            if (from + len > a->len)
+                len = a->len - from;
+            if (to + len > a->len)
+                len = a->len - to;
+            if (rnd(2))
+                memmove(a->p + to, a->p + from, len);
+            else
+                memset(a->p + to, 0, len);
+        }
+        break;
+    }
+}
+
+static uint32_t root_census(uint32_t *ids, uint32_t *target, uint32_t *in_target)
+{
+    struct oofs_entry e;
+    uint32_t n = 0;
+
+    *target = 0;
+    for (e.id = 0; oofs_readdir(&v, OOFS_ID_ROOT, e.id ? &e : 0, &e) == OOFS_OK; ) {
+        if (n < 8)
+            ids[n] = e.id;
+        n++;
+        if (e.name_length == 6 && !memcmp(e.name, "target", 6)) {
+            *target = e.id;
+            *in_target = e.entries;
+        }
+    }
+    return n;
+}
+
+static void one_osg(int dump)
+{
+    struct oofs_check_result r;
+    struct blob a;
+    struct osg_in in;
+    const struct blob *src = &arch[rnd(3)];
+    uint32_t before[8], after[8], nb, na, target, t2, in_t = 0, in_t2 = 0, id;
+    char why[600];
+    int k, n = 1 + (int)rnd(4), err;
+
+    n_osg++;
+    a.cap = src->len + 512;
+    a.len = src->len;
+    a.p = malloc(a.cap);
+    if (!a.p)
+        abort();
+    memcpy(a.p, src->p, src->len);
+    for (k = 0; k < n; k++)
+        mutate_osg(&a);
+    if (rnd(4))
+        fix_crcs(a.p, 0, a.len, 0);
+    if (dump) {
+        char fn[64];
+        FILE *f;
+        snprintf(fn, sizeof fn, "fuzz-%lu.oos", iter);
+        f = fopen(fn, "wb");
+        if (f) {
+            fwrite(a.p, 1, a.len, f);
+            fclose(f);
+            fprintf(stderr, "fuzz: wrote %s\n", fn);
+        }
+    }
+    ram.dev.sectors = TSEC;
+    memcpy(ram.data, timg, (size_t)TSEC * 512);
+    oofs_init(&v, &ram.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
+    if (oofs_mount(&v, 0))
+        abort();
+    nb = root_census(before, &target, &in_t);
+    in.get = blob_get;
+    in.user = &a;
+    in.size = a.len;
+    err = osg_unpack(&v, &in, target, 0, 0, &id, why, sizeof why);
+    if (verbose)
+        fprintf(stderr, "fuzz: unpack: %d %s\n", err, err ? why : "");
+    if (err && !why[0])
+        finding("an unpack refused with no reason given", err);
+    n_osg_ok += err == OOFS_OK;
+    na = root_census(after, &t2, &in_t2);
+    if (na != nb || memcmp(before, after, sizeof before[0] * (nb < 8 ? nb : 8)) || t2 != target)
+        finding("an unpack changed the root's entries", (long)na);
+    if (in_t2 != (err ? 0u : 1u))
+        finding("an unpack left the target folder with the wrong count of entries", (long)in_t2);
+    if (oofs_unmount(&v))
+        finding("unmount failed after an unpack", 0);
+    if (oofs_check(&v, 0, 0, 0, &r) != OOFS_OK || r.errors)
+        finding("fsck finds errors after an unpack", (long)r.errors);
+    free(a.p);
+}
+
 int main(int argc, char **argv)
 {
     unsigned long seed = 1, iters = 2000, only = 0, secs = 0;
@@ -592,6 +876,7 @@ int main(int argc, char **argv)
     make_seed(&seeds[5], 4096, 11, 11, 60, 0, 5);       /* 2 KiB blocks, short names, files of data */
     make_seed(&seeds[6], 8192, 9, 11, 150, 1, -3);      /* 512-byte blocks, fragmented files */
     make_catalog_seed(&seeds[7]);                       /* a catalog past the header's 8 extents */
+    make_osg_seeds();                                   /* OO-Single files packed from three of them (F7) */
     signal(SIGALRM, on_alarm);
     start = time(0);
     rng = seed * 0x9E3779B97F4A7C15ULL + 1;
@@ -606,7 +891,10 @@ int main(int argc, char **argv)
         if (verbose)
             fprintf(stderr, "fuzz: iteration %lu\n", iter);
         alarm(10);
-        one(s, only != 0);
+        if (iter % 4 == 3)
+            one_osg(only != 0);
+        else
+            one(s, only != 0);
         alarm(0);
         if (secs && (unsigned long)(time(0) - start) >= secs) {
             iter++;
@@ -615,10 +903,14 @@ int main(int argc, char **argv)
     }
     for (i = 0; i < NSEEDS; i++)
         free(seeds[i].img);
+    for (i = 0; i < 3; i++)
+        free(arch[i].p);
+    free(timg);
     oofs_ramdev_free(&ram);
     printf("fuzz: %lu iterations from seed %lu in %lds, %lu findings\n", iter - only, seed,
            (long)(time(0) - start), findings);
     printf("fuzz: %lu found clean by fsck, %lu mounted read-only, %lu read-write, %lu repaired by -y\n", n_clean,
            n_ro, n_rw, n_fixed);
+    printf("fuzz: %lu OO-Single files unpacked, %lu of them whole (the rest refused)\n", n_osg, n_osg_ok);
     return findings != 0;
 }

@@ -1,17 +1,18 @@
-# OOFS: liboofs, the host block devices, mkfs.oofs, fsck.oofs, oofs-fuse and the unit tests.
+# OOFS: liboofs, the host block devices, mkfs.oofs, fsck.oofs, oofs, oofs-fuse and the unit tests.
 #
-#   make            both builds: build/rel (-Os, the sizes) and build/san (address and undefined sanitizers)
+#   make            both builds: build/rel (-Os, the sizes) and build/san (address and undefined sanitizers):
+#                   liboofs, mkfs.oofs, fsck.oofs, oofs and the tests
 #   make test       the unit tests and the tool tests, on both builds
 #   make size       the library's object sizes (-Os)
 #   make fuse       oofs-fuse, both builds: needs libfuse 3 (pkg-config fuse3); tools/fuse-check.sh builds it in
 #                   a container
 #   make clean
 #
-# A plain Makefile: a C library, two tools and a test binary need nothing CMake adds.
+# A plain Makefile: a C library, three tools and their tests need nothing CMake adds.
 
 CC      ?= cc
 WARN    := -std=c99 -Wall -Wextra -Werror -pedantic
-INC     := -Iinclude -Ihost -Ilib -Ifuse
+INC     := -Iinclude -Ihost -Ilib -Ifuse -Icmd
 VARIANT ?= rel
 
 ifeq ($(VARIANT),san)
@@ -29,9 +30,12 @@ LIB_SRC  := $(wildcard lib/*.c)
 HOST_SRC := $(wildcard host/*.c)
 LIB_OBJ  := $(LIB_SRC:%.c=$(B)/%.o)
 HOST_OBJ := $(HOST_SRC:%.c=$(B)/%.o)
-HDRS     := $(wildcard include/*.h host/*.h lib/*.h fuse/*.h)
-TESTS    := unit btree files meta log model fuzz golden crash
-BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(TESTS:%=$(B)/%) $(B)/fmap
+HDRS     := $(wildcard include/*.h host/*.h lib/*.h fuse/*.h cmd/*.h)
+TESTS    := unit btree files meta log model golden crash
+# oofs's pieces (F7), which its tests and the fuzzer take too: paths, OO-Single, the bundle check, and
+# oofs-fuse's mapping of names (fuse/fmap.c, no libfuse)
+TOOL_OBJ := $(B)/cmd/vol.o $(B)/cmd/osg.o $(B)/cmd/bundle.o $(B)/fuse/fmap.o
+BINS     := $(B)/mkfs.oofs $(B)/fsck.oofs $(B)/oofs $(TESTS:%=$(B)/%) $(B)/fmap $(B)/fuzz $(B)/single
 
 # oofs-fuse's libfuse 3, only for make fuse (-isystem: its headers aren't -pedantic clean)
 FUSE_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags fuse3))
@@ -67,7 +71,14 @@ $(B)/mkfs.oofs: $(B)/cmd/mkfs.o $(B)/libhost.a $(B)/liboofs.a
 $(B)/fsck.oofs: $(B)/cmd/fsck.o $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
 
+$(B)/oofs: $(B)/cmd/oofs.o $(TOOL_OBJ) $(B)/libhost.a $(B)/liboofs.a
+	$(CC) $(LDOPT) $^ -o $@
+
 $(TESTS:%=$(B)/%): $(B)/%: $(B)/tests/%.o $(B)/libhost.a $(B)/liboofs.a
+	$(CC) $(LDOPT) $^ -o $@
+
+# the fuzzer unpacks damaged OO-Single files too, and the OO-Single and manifest tests (single) take oofs's pieces
+$(B)/fuzz $(B)/single: $(B)/%: $(B)/tests/%.o $(TOOL_OBJ) $(B)/libhost.a $(B)/liboofs.a
 	$(CC) $(LDOPT) $^ -o $@
 
 # fuse/fmap.c (names, errors, dates and modes between Linux and the volume) needs no libfuse: tested here.
@@ -98,10 +109,14 @@ test: all
 	build/san/meta
 	build/rel/fmap
 	build/san/fmap
+	build/rel/single
+	build/san/single
 	build/san/model -r 2 -n 3000
 	build/san/fuzz -i 3000
 	python3 -I tests/test_tools.py --bin build/rel
 	python3 -I tests/test_tools.py --bin build/san
+	python3 -I tests/test_oofs.py --bin build/rel
+	python3 -I tests/test_oofs.py --bin build/san
 
 size:
 	$(MAKE) --no-print-directory VARIANT=rel bins

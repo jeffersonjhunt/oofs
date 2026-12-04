@@ -3,11 +3,12 @@
 # is installed here or on the host. It builds the image from tools/docker/Dockerfile (cached by Docker; tagged by
 # the Dockerfile's hash), sends the working tree and a git bundle of HEAD into a container on stdin (no bind mount:
 # nothing is written back, and nothing is owned by the container's root here), and there runs tools/fuse-tests.sh:
-# oofs-fuse built, the smoke test, pjdfstest, fsx and the real workloads, each ending with fsck.oofs clean.
+# oofs-fuse built, the smoke test, pjdfstest, fsx, the real workloads, the extended attributes kept by real
+# programs, and oofs's OO-Single round trip, each ending with fsck.oofs clean.
 #
 #   tools/fuse-check.sh                    everything, quick fsx
 #   tools/fuse-check.sh --long             fsx at length too
-#   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs
+#   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 #
 # The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, no network, and is removed when it exits
 # (--rm); a mount inside it ends with it. Tools/check.sh is the quick gate without Docker.

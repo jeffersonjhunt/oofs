@@ -26,6 +26,9 @@
  *
  * F6 adds: crash safety (lib/log.c): every change is a transaction in the intent log, replayed at mount; a group
  * of calls made one transaction (oofs_begin, oofs_end); and the durability promise, at oofs_sync below.
+ *
+ * F7 adds: OO-Single's footer and metadata (lib/single.c), the manifest's parser (lib/manifest.c), and the
+ * attribute stream's checks on bytes in memory (lib/attr.c), for the oofs command (cmd/).
  */
 #ifndef OOFS_H
 #define OOFS_H
@@ -486,6 +489,13 @@ int oofs_attr_next(struct oofs *v, uint32_t id, const uint8_t *after, uint8_t *t
 int oofs_attr_set(struct oofs *v, uint32_t id, const uint8_t *tag, const void *buf, uint32_t len);
 /* Remove item tag: OOFS_ENOENT if there is none. */
 int oofs_attr_remove(struct oofs *v, uint32_t id, const uint8_t *tag);
+/* The checks every call makes, on bytes in memory (F7: an OO-Single file carries a stream): the stream's 8-byte
+ * header, for a stream of length bytes: OOFS_ECORRUPT unless "OOAT", version 0 and room for an item; *count the
+ * items it counts. And an item's 8-byte header at pos: OOFS_ECORRUPT unless its tag is valid and above prev's
+ * (prev 0 for the first), its value within OOFS_ATTR_MAX, and the item, with its pad, inside the stream; *len the
+ * value's length. */
+int oofs_attr_hdr_check(const uint8_t *b, uint32_t length, uint16_t *count);
+int oofs_attr_item_check(const uint8_t *b, const uint8_t *prev, uint32_t pos, uint32_t length, uint32_t *len);
 
 /* ---- Types and creators (spec/registry.md; points 17 and 42; F5) ----
  *
@@ -522,5 +532,97 @@ struct oofs_check_result {
  * without errors gets CLEAN, loses DAMAGED, and has checked set (point 24). */
 int oofs_check(struct oofs *v, uint8_t flags, oofs_report_fn report, void *report_user,
                struct oofs_check_result *r);
+
+/* ---- OO-Single, the transfer format (spec/single.md; F7) ----
+ *
+ * A file or folder packed as one file: its data, then its metadata, then a 32-byte footer at the very end. A
+ * folder's data is its entries' OO-Single files, one after another. These are the format's pieces, on bytes in
+ * memory: the walk over a volume and the host's files is the tool's (cmd/osg.c). */
+#define OOFS_OSG_FOOTER     32      /* the footer's bytes */
+#define OOFS_OSG_VERSION    0       /* the OO-Single version this library reads and writes, and no other */
+#define OOFS_OSG_FIXED      60      /* the metadata's fixed bytes, before the name */
+#define OOFS_OSG_NAME_MAX   510     /* a name's bytes at most: 255 Latin-1 characters as UTF-8 */
+
+#define OOFS_OSG_INNER      0x0001  /* the footer's flags: an entry inside a folder's OO-Single file */
+
+struct oofs_osg_footer {
+    uint16_t version;
+    uint16_t flags;                 /* OOFS_OSG_INNER, or 0 for a file's top */
+    uint32_t data_length, meta_length;
+    uint32_t data_crc, meta_crc;    /* CRC-32C of the data and of the metadata */
+};
+/* Encode f into 32 bytes, with the magic and the footer's own CRC-32C. */
+void oofs_osg_footer_encode(const struct oofs_osg_footer *f, uint8_t *buf);
+/* Decode 32 bytes: OOFS_ENOTOOFS without the magic; OOFS_EVERSION for another version (f->version says which);
+ * OOFS_ECORRUPT for a bad CRC, a flag or reserved byte not 0, or metadata shorter than its fixed bytes; else 0. The
+ * lengths are the caller's to hold against what it has: data + metadata + 32 bytes, exactly. */
+int  oofs_osg_footer_decode(const uint8_t *buf, struct oofs_osg_footer *f);
+
+struct oofs_osg_meta {
+    uint16_t kind;                  /* OOFS_KIND_FOLDER or OOFS_KIND_FILE */
+    uint16_t flags;
+    uint8_t  type[4], creator[4];
+    uint32_t created, modified;
+    uint8_t  finder[32];
+    uint16_t name_length;           /* the name's bytes (UTF-8), after the fixed bytes */
+    uint32_t attr_length;           /* the attribute stream's bytes, after the name and its pad; 0 none */
+};
+/* The metadata's bytes for a name of n bytes and an attribute stream of a bytes: 0 if past a u32. */
+uint32_t oofs_osg_meta_size(uint16_t n, uint32_t a);
+/* Encode m's fixed bytes (60). */
+void oofs_osg_meta_encode(const struct oofs_osg_meta *m, uint8_t *buf);
+/* Decode the fixed bytes of metadata meta_length bytes long: OOFS_ECORRUPT unless the kind is a file's or a
+ * folder's, the flags known (BUNDLE a folder's only), the dates 0 or valid, the reserved bytes 0, the name 1 to
+ * OOFS_OSG_NAME_MAX bytes, and the fixed bytes, the name, its pad and the attribute stream (none, or at least its
+ * header and an item) exactly meta_length. The name's bytes, its pad and the stream are the caller's to check. */
+int  oofs_osg_meta_decode(const uint8_t *buf, uint32_t meta_length, struct oofs_osg_meta *m);
+
+/* ---- The manifest: a bundle's INFO (spec/single.md, "The manifest"; F7) ----
+ *
+ * Plain text, a key and its value a line. The parser walks the caller's bytes and allocates nothing; each line is
+ * at most OOFS_MF_LINE bytes and its value at most OOFS_MF_WORDS words, so an entry fits a fixed struct. */
+#define OOFS_MF_LINE        255     /* a line's bytes at most, its end (LF or CR LF) not counted */
+#define OOFS_MF_WORDS       16      /* a value's words at most */
+#define OOFS_MF_KEY         15      /* a key's characters at most */
+
+/* The keys the format names (oofs_mf_entry.key_id) */
+enum oofs_mf_key {
+    OOFS_MK_OTHER = 0,              /* a key the format doesn't name: kept for a later version, ignored */
+    OOFS_MK_NAME, OOFS_MK_CREATOR, OOFS_MK_VERSION, OOFS_MK_REQUIRES, OOFS_MK_DOCTYPE, OOFS_MK_OPENWITH,
+    OOFS_MK_PREVIEW, OOFS_MK_TRANSLATE, OOFS_MK_COMMAND
+};
+/* What is wrong with a line (oofs_mf_entry.bad) */
+enum oofs_mf_bad {
+    OOFS_MB_NONE = 0,
+    OOFS_MB_LONG,                   /* over OOFS_MF_LINE bytes */
+    OOFS_MB_CHAR,                   /* a control character (but a tab), or DEL */
+    OOFS_MB_KEY,                    /* no key: A-Z, then A-Z, 0-9 or _, at most OOFS_MF_KEY in all */
+    OOFS_MB_EQUALS,                 /* no '=' after the key */
+    OOFS_MB_EMPTY,                  /* nothing after the '=' */
+    OOFS_MB_WORDS                   /* over OOFS_MF_WORDS words */
+};
+
+struct oofs_mf {                    /* the parser's place: the caller's */
+    const uint8_t *p;
+    uint32_t len, pos, line;
+};
+struct oofs_mf_entry {
+    uint32_t line;                  /* its line number, from 1 */
+    uint8_t  key_id;                /* enum oofs_mf_key */
+    uint8_t  bad;                   /* enum oofs_mf_bad, when oofs_mf_next returned OOFS_ECORRUPT */
+    uint8_t  key_len;
+    uint8_t  value_len;             /* the value: after the '=', up to a ';' or the line's end, spaces trimmed */
+    const uint8_t *key, *value;
+    uint8_t  words;                 /* the value's words, separated by spaces and tabs */
+    uint8_t  woff[OOFS_MF_WORDS], wlen[OOFS_MF_WORDS];     /* each word's offset in the value, and length */
+};
+void oofs_mf_init(struct oofs_mf *m, const uint8_t *buf, uint32_t len);
+/* The next entry: 1 and e, or 0 at the end, or OOFS_ECORRUPT for a line that isn't one (e->line and e->bad say
+ * which and why; the parser goes on past it). Blank lines and comments (';' to the line's end) are skipped. */
+int oofs_mf_next(struct oofs_mf *m, struct oofs_mf_entry *e);
+/* A word as a type, creator or class code: 1-4 characters, $21-$7E, padded with spaces. 0, or OOFS_EINVAL. */
+int oofs_mf_code(const uint8_t *w, uint8_t n, uint8_t *code);
+/* A word "name=value": 1 and the value (which may be empty) if the word starts with name and '=', else 0. */
+int oofs_mf_pair(const uint8_t *w, uint8_t n, const char *name, const uint8_t **val, uint8_t *vlen);
 
 #endif
