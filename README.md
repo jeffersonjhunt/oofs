@@ -124,8 +124,9 @@ Volume paths are from the root; a leading `:` marks one (required by `cp`, where
 The commands are `ls [-l]`, `info [-x]`, `cp [-r] [-f]`, `mkdir [-p]`, `rm [-r] [-f]`, `settype PATH TYPE
 [CREATOR]`, `flags PATH [+|-]FLAG...` (the words of `user.oofs.flags`; none shows them), `pack [-f] PATH FILE`,
 `unpack FILE PATH` and `bundle [-m [-t TYPE]] PATH`; `oofs` alone lists them. Names are UTF-8 on the command line
-and Latin-1 on the volume, as under `oofs-fuse`. `ls` and `info` mount the volume read-only; the rest refuse a
-volume with no log that wasn't unmounted cleanly (`fsck.oofs -y` first). `rm`, `settype` and `cp -f` refuse a
+and Latin-1 on the volume, as under `oofs-fuse`. What only reads (`ls`, `info`, `pack`, `cp` out, `bundle`
+without `-m`, `flags` with none) mounts the volume read-only; what writes refuses a volume with no log that wasn't
+unmounted cleanly (`fsck.oofs -y` first). `rm`, `settype` and `cp -f` refuse a
 `LOCKED` entry (`rm -f` removes it). Exit codes: 0 done, 1 failed (the reason on standard error), 2 usage, 4 a
 bundle with problems.
 
