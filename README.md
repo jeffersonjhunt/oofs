@@ -272,7 +272,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F3** | files: extents in the record and the overflow tree; read, write, truncate, delete (built) |
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
-| **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built) |
+| **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53) |
 | F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),

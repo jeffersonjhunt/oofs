@@ -852,7 +852,7 @@ was F3's: [point 32](#open-in-version-0)):
     driver, as `e2fsck` drops a bad extended attribute block. F5 also found that F3's `fsck.oofs` took the root's
     attribute stream's overflow records (ID 1, under 16) for orphans, which `-y` deleted; they are the root's now.
 
-***Raised at F6*** (crash safety). decided by the owner on 2026-12-03 as recommended. F6 does what each recommends:
+***Raised at F6*** (crash safety). Decided by the owner on 2026-12-03 as recommended. F6 does what each recommends:
 
 46. **The intent log: whether, and its form.** The design gives F6 the log "if the harness shows it is needed", and
     the spec reserved its blocks. F6's power-cut harness (`tests/crash.c`: every write of seeded runs of the model's
@@ -923,11 +923,26 @@ was F3's: [point 32](#open-in-version-0)):
     under `oofs-fuse`), and a read's search of the log's homes (up to 512, one by one). Under `oofs-fuse` in the
     container, fsx took 13 s and building cc65 on a volume 496 s, against 5 s and 277 s at F4's last full run (the
     machine busier this time, so a rough figure); the model test's quick run 1.0 s rather than F5's 0.36, and its
-    long run 376 s rather than 282 (no barriers there: the search). **Recommend, not built:** (a) defer a
+    long run 376 s rather than 282 (no barriers there: the search). **Recommend:** (a) defer a
     descriptor that needs a barrier, and every one after it, to the next barrier the driver puts anyway (a sync,
     a checkpoint, a reuse of freed blocks): a barrier, the descriptors, a barrier. The promise is unchanged (a
     call is durable at the next `oofs_sync`), but the harness's allowed states then widen to the transactions
     since the barrier before last, a weaker check; (b) a small index of the log's homes (a 64-byte bitmap of
     home sectors modulo 512 would answer most reads "not in the log" at once). Both are the library's inside,
     not the format's; the owner decides whether F6's cost is worth them now or after F7.
+    **F6b built (b),** as suggested: `log_index`, 64 bytes in the context (5,528 bytes on the host before, 5,592
+    after), a bit for each home modulo 512, set as a home goes into the log and cleared only when the log is
+    emptied, so a set bit means "search". A read of sectors whose bits are clear doesn't search; one that must
+    searches from the log's end and stops when it has the latest copy of each. At worst (every bit set) it searches
+    all 512 homes, as F6 did. Memory only, rebuilt at mount; the format, the order, the barriers and the promise
+    are F6's, and the harness's writes, sectors and barriers per operation are the same to the decimal. Measured
+    against F6, interleaved on one machine: the model test's searches of log_map fell to about a seventh (seven in
+    ten reads past the least and greatest home need none); its quick run 1.60 s rather than 1.62 (sanitizers),
+    its long run 338 and 350 s rather than 382 and 409. Under `oofs-fuse`: fsx 11 and 10 s rather than 15 and
+    14, the cc65 build 458 and 432 s rather than 525 and 498. A diagnostic run of F6b with the image's barrier made a
+    no-op (not a build anyone ships) took fsx 5 s and cc65 323 s: **the barriers are now the largest cost**, about
+    a quarter of the build and half of fsx. The rest, against F4's 277 s, is the log's extra writes and the
+    CRC-32C (computed a nibble at a time: half the model's quick run, a twelfth of its long). **Recommend next:**
+    (a), deferred descriptors, still open; and, cheaper and outside the promise altogether, a CRC-32C table of a
+    byte at a time (1 KiB of constants).
 
