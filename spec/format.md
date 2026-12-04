@@ -956,3 +956,56 @@ was F3's: [point 32](#open-in-version-0)):
     machine whose load went from 3 to 10 during them, so the spread is the machine's. **The barriers remain the
     largest cost** there; (a), deferred descriptors, is the next to cut them, still open.
 
+
+***Raised at F7*** (`oofs`: OO-Single, the manifest, the bundle check). Decided by the owner on 2026-12-04 as recommended, `cp` within a volume
+copying by pack and unpack (a new file, never a clone) with them. F7 built what each recommends; [single.md](single.md) gives the bytes and the rules:
+
+54. **OO-Single's footer.** fs.md gives the order (data, metadata, a footer found from the end) but not the bytes.
+    **Recommend, as built:** 32 bytes: `OOSG`, a `u16` version (0), a `u16` of flags, the data's and the
+    metadata's lengths (`u32`s, as a stream's), a CRC-32C of each, a reserved `u32`, and a CRC-32C of the footer's
+    first 28 bytes. The data's own CRC lets a reader refuse a damaged file before it writes anything; the
+    footer's CRC tells a damaged footer from a file that isn't one.
+55. **What travels.** **Recommend, as built:** the kind, flags, type, creator, created and modified dates and
+    Finder info, in a fixed 60 bytes; the name as UTF-8 (the native Latin-1 name as `oofs-fuse` shows it), so that
+    a Linux or Mac tool can read it; and the attribute stream byte for byte, so every item (the backup date's
+    `BKUP` among them) travels with no list of what to keep. Not the ID, the parent, the access date, the counters
+    or the extents. Unpacking sets the flags and dates last, so `ARCHIVED` and `modified` come back as packed.
+56. **A reader and what it can't read.** **Recommend, as built:** a later version keeps the magic and the version
+    at the start of the last 32 bytes; a reader refuses a version not its own, naming both (OO-Single follows the
+    format's version rule until both are frozen). A bad CRC, a reserved bit or byte not 0, lengths that don't add
+    up, a bad name or attribute stream: refused as damaged, saying where. The whole file is checked before anything
+    is written, and a failure after (a full volume) removes what was made.
+57. **A folder, and a bundle.** fs.md leaves open how a bundle is archived. **Recommend, as built:** no second
+    format and no new type: a folder's OO-Single file holds its entries' OO-Single files, concatenated in name
+    order, and is found from the end as a file is; `BUNDLE`, the type and the creator are the folder's metadata.
+    IDs don't travel, so a bundle is the same wherever unpacked. A footer flag, `INNER`, marks an entry inside a
+    folder's file: without it a folder's file cut at its first entry's end is a good OO-Single file. Its type
+    is `OSGL` (registered at F5, extension `.OOS`; the brief's `.osg` would be a second extension for one type, so
+    F7 kept `.OOS`).
+58. **The manifest's grammar.** fs.md gives an example, not a grammar. **Recommend, as built:** a key and its value
+    a line (lines at most 255 bytes, LF or CR LF), `;` to the line's end a comment, the key upper-case letters,
+    digits and `_` (1-15, a letter first), the value's words split by spaces and tabs (at most 16); codes 1-4
+    characters padded with spaces; pairs `name=value`; an unknown key ignored, so later keys can be added; a bad
+    line reported by number and the rest read. The keys and what each value must be are in single.md.
+59. **Where the manifest's parser lives.** **Recommend, as built:** in the library (`lib/manifest.c`, 1,462 bytes
+    on the host at `-Os`; `lib/single.c`, the footer and metadata, 1,104): the Finder on the 65C816 reads a manifest too, and the parser allocates nothing and walks
+    the caller's bytes in place with a fixed struct. What each value must be (the registry's codes, the files) is
+    the check's, in the tool.
+60. **The bundle check's rules.** **Recommend, as built:** single.md's list. An application bundle (type `APPL`)
+    needs INFO with `NAME`, `CREATOR` and `COMMAND`, its creator INFO's, and `COMMAND.816` of type `X816`; a
+    document bundle's INFO is optional. Codes in INFO with a capital must be registered, classes too
+    (`class:IMAG`). A missing `.app` suffix and an unknown key are notes, not problems. `bundle -m` sets `BUNDLE`,
+    `APPL` (or `-t`'s type) and INFO's creator, and refuses (changing nothing) where INFO gives none for an
+    application.
+61. **The registry's codes in C.** The check needs the registered classes, types and creators, which the library
+    doesn't hold (point 18). **Recommend, as built:** `tools/check_registry.py --write` writes them to
+    `include/oofs_registry_codes.h` beside the extension table, and its check fails when either is stale. Only
+    the tool includes it; the library's size is unchanged.
+62. **`LOCKED` and the tool.** **Recommend, as built:** `oofs rm`, `settype` and an overwriting `cp -f` refuse a
+    `LOCKED` entry; `rm -f` removes it (the flag is the user's guard, not the system's); unpack restores `LOCKED`
+    as packed, after the data.
+63. **What OODOS 2.x will need of F7.** OO-Single's codec (`lib/single.c`) and the manifest's parser are the
+    library's already. The walk (`cmd/osg.c`) is the tool's: it reads the archive backward, so it needs random
+    access (a file on the card, not a serial stream, which wants a receive-to-file first), and the UTF-8 to
+    Latin-1 names are `oofs-fuse`'s (`fuse/fmap.c`); a 2.x unpack wants both in the library, bounded, without
+    recursion. The Finder's registration wants the registry's codes as a file on the card, not a C header.

@@ -109,4 +109,6 @@ type and creator has a description; and every extension is 1-8 upper-case letter
 to a registered type, and to a registered creator where its entry names one. Without a file named, it also checks
 this page against `registry.txt` (the seed's classes, its type table with each type's class, its creators and
 extensions, and the class table: each class once) and that `include/oofs_registry.h`, the extension table the
-library takes, is what `python3 -I tools/check_registry.py --write` writes from `registry.txt`.
+library takes, and `include/oofs_registry_codes.h`, the registered classes, types (each with its class) and creators that
+`oofs bundle` checks a manifest against (F7), are what `python3 -I tools/check_registry.py --write` writes from
+`registry.txt`.

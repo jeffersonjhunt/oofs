@@ -11,17 +11,20 @@
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
+#   single     (F7) such a tree, with a bundle, packed by oofs into an OO-Single file and unpacked onto a second
+#              volume: getfattr's dumps the same (ARCHIVED too), the bytes the same, and each file's attributes the
+#              values oofs info gives
 set -eu
 long=0
 parts=""
 for a in "$@"; do
     case "$a" in
     --long) long=1 ;;
-    smoke|pjdfstest|fsx|workloads|xattrs) parts="$parts $a" ;;
+    smoke|pjdfstest|fsx|workloads|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
-[ -n "$parts" ] || parts="smoke pjdfstest fsx workloads xattrs"
+[ -n "$parts" ] || parts="smoke pjdfstest fsx workloads xattrs single"
 
 cd /src
 R=/src/build/rel
@@ -217,6 +220,94 @@ xattrs)
     echo "   tar --xattrs to a second volume: the same $((n - 1)) attributes, ARCHIVED cleared by the data's write"
     umnt "$W/xb.oofs"
     clean "$W/xb.oofs" "tar --xattrs"
+    elapsed "$t0"
+    ;;
+single)
+    step "single: a tree with a bundle packed by oofs and unpacked onto another volume; xattrs as oofs info says"
+    t0=$(date +%s)
+    vol "$W/sa.oofs" 64M
+    mnt "$W/sa.oofs"
+    S=$MNT/src
+    mkdir -p "$S/Docs.app/RES" "$S/empty"
+    printf 'NAME = Docs\nCREATOR = OODS\nCOMMAND = DOCS\nDOCTYPE = TEXT ext=TXT role=editor\n' > "$S/Docs.app/INFO"
+    printf '\352\140' > "$S/Docs.app/DOCS.816"
+    head -c 300000 /dev/urandom > "$S/Docs.app/RES/blob.bin"
+    printf 'plain text\n' > "$S/readme.txt"
+    printf 'sid' > "$S/tune.sid"
+    printf 'x' > "$S/locked.c"
+    printf 'pic' > "$S/icon.png"
+    setfattr -n user.oofs.flags -v bundle "$S/Docs.app"
+    setfattr -n user.oofs.type -v APPL "$S/Docs.app"
+    setfattr -n user.oofs.creator -v OODS "$S/Docs.app"
+    setfattr -n user.oofs.a.CMNT -v "a bundle's comment" "$S/Docs.app"
+    setfattr -n user.oofs.a.CMNT -v "read me first" "$S/readme.txt"
+    setfattr -n user.oofs.finder -v 0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 "$S/readme.txt"
+    setfattr -n user.oofs.crtime -v "2001-02-03 04:05:06" "$S/readme.txt"
+    setfattr -n user.oofs.backup -v "2026-12-01 12:00:00" "$S/readme.txt"
+    setfattr -n user.oofs.flags -v archived "$S/readme.txt"
+    setfattr -n user.oofs.creator -v OAMP "$S/tune.sid"
+    setfattr -n user.oofs.a.PREV -v "0x$(head -c 40000 /dev/urandom | od -An -tx1 -v | tr -d ' \n')" "$S/tune.sid"
+    setfattr -n user.oofs.a.ICON -v 0x00ff00ff "$S/icon.png"
+    setfattr -n user.oofs.flags -v customicon,hidden "$S/icon.png"
+    setfattr -n user.oofs.a.app1 -v "" "$S/empty"
+    chmod a-w "$S/locked.c"
+    sdump() { (cd "$1" && getfattr -R -d -m - -e hex . 2>/dev/null); }
+    sdump "$S" > "$W/sa.txt"
+    umnt "$W/sa.oofs"
+    clean "$W/sa.oofs" "the tree made"
+
+    "$R/oofs" "$W/sa.oofs" bundle /src/Docs.app
+    "$R/oofs" "$W/sa.oofs" pack /src "$W/src.oos"
+    vol "$W/sb.oofs" 64M
+    "$R/oofs" "$W/sb.oofs" unpack "$W/src.oos" /
+    clean "$W/sb.oofs" "unpack"
+    "$R/oofs" "$W/sb.oofs" bundle /src/Docs.app
+    rm -rf "$W/sa-out" "$W/sb-out"
+    "$R/oofs" "$W/sa.oofs" cp -r :/src "$W/sa-out"
+    "$R/oofs" "$W/sb.oofs" cp -r :/src "$W/sb-out"
+    diff -r "$W/sa-out" "$W/sb-out"
+    for f in readme.txt tune.sid icon.png locked.c Docs.app empty; do
+        "$R/oofs" "$W/sb.oofs" info -x "/src/$f" > "$W/sb-info-$f.txt"
+    done
+    mnt "$W/sb.oofs"
+    sdump "$MNT/src" > "$W/sb.txt"
+    diff "$W/sa.txt" "$W/sb.txt" || { echo "FAIL: pack and unpack changed the attributes" >&2; exit 1; }
+    for f in readme.txt tune.sid icon.png locked.c Docs.app empty; do
+        getfattr -d -m - -e hex "$MNT/src/$f" > "$W/sb-xattr-$f.txt" 2>/dev/null || true
+        python3 -I - "$W/sb-info-$f.txt" "$W/sb-xattr-$f.txt" <<'PY'
+import sys
+info, xattr = open(sys.argv[1]).read().splitlines(), open(sys.argv[2]).read().splitlines()
+want, item = {}, None
+for line in info:
+    key, _, val = line.partition(" ")
+    val = val.strip()
+    if key in ("type", "creator") and val != "none":
+        want["user.oofs." + key] = val.strip("'").encode().hex()
+    elif key == "flags" and val != "none":
+        want["user.oofs.flags"] = val.encode().hex()
+    elif key == "finder" and val != "none":
+        want["user.oofs.finder"] = val
+    elif key in ("created", "backup") and val != "none":
+        want["user.oofs." + ("crtime" if key == "created" else "backup")] = val.encode().hex()
+    elif key == "item":
+        item = "user.oofs.a." + val[1:5].rstrip(" ")
+        want[item] = ""
+    elif line.startswith("          ") and item:
+        want[item] = val
+have = {}
+for line in xattr:
+    if line.startswith("user."):
+        name, _, val = line.partition("=")
+        have[name] = val[2:] if val.startswith("0x") else ""
+if want != have:
+    print("FAIL: %s: oofs info %s, the xattrs %s" % (sys.argv[1], sorted(want.items()), sorted(have.items())))
+    sys.exit(1)
+PY
+    done
+    n=$(grep -c '^user\.oofs' "$W/sa.txt")
+    echo "   packed and unpacked: $n attributes the same (ARCHIVED too), the bytes the same, and oofs info agrees"
+    umnt "$W/sb.oofs"
+    clean "$W/sb.oofs" "single"
     elapsed "$t0"
     ;;
 esac

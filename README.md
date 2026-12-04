@@ -21,6 +21,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | Path | What |
 |---|---|
 | [`spec/format.md`](spec/format.md) | the on-disk format, version 0: the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, the points decided at F0 and those still open |
+| [`spec/single.md`](spec/single.md) | *proposed at F7:* OO-Single, the transfer format (its footer, its metadata, a folder and a bundle, a reader's rules), the manifest's grammar and keys, and the bundle check's rules |
 | [`spec/order.md`](spec/order.md) | how a name becomes a key: the fold to lower case and the 256-place order |
 | `spec/order.bin`, `spec/fold.bin` | the order and fold tables, 256 bytes each (generated) |
 | [`include/oofs_order.h`](include/oofs_order.h) | the same tables for the C (generated) |
@@ -29,16 +30,17 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
 | [`tools/gen_crc32c.py`](tools/gen_crc32c.py) | the CRC-32C table in `lib/bytes.c` (256 constants, a byte at a time); `--check` checks it |
-| [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table |
+| [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table and the tool's codes |
 | [`include/oofs_registry.h`](include/oofs_registry.h) | the registry's extension table, for types by extension (generated) |
-| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check`, groups (`oofs_begin`, `oofs_end`) and the durability promise (at `oofs_sync`) |
-| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`), the intent log (`log.c`); `oofs_int.h` is the modules' shared internals, not an interface |
+| [`include/oofs_registry_codes.h`](include/oofs_registry_codes.h) | the registered classes, types (with their classes) and creators, for `oofs bundle` (generated) |
+| [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check`, groups (`oofs_begin`, `oofs_end`) and the durability promise (at `oofs_sync`); OO-Single's footer and metadata, and the manifest's parser (F7) |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`), the intent log (`log.c`), OO-Single's footer and metadata (`single.c`), the manifest's parser (`manifest.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
-| [`cmd/`](cmd/) | `mkfs.oofs` and `fsck.oofs` |
+| [`cmd/`](cmd/) | `mkfs.oofs`, `fsck.oofs` and `oofs` (`oofs.c`; with `vol.c`, paths and names on a volume; `osg.c`, pack and unpack; `bundle.c`, the bundle check; `tool.h` between them) |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
-| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping), the model test (`model.c`), the fuzzer (`fuzz.c`), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
+| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping; `single.c` for OO-Single, the manifest and the bundle check), the model test (`model.c`), the fuzzer (`fuzz.c`: damaged images and OO-Single files), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`; `test_oofs.py` for `oofs`, with an OO-Single writer of its own from the spec), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
-| [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx and real workloads; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
+| [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx, real workloads, extended attributes and `oofs`'s OO-Single round trip; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
 ```sh
 python3 -I tools/gen_order.py      # regenerate the tables
@@ -52,7 +54,7 @@ All need only Python 3's standard library.
 
 ## Building and checking
 
-A plain `Makefile` (a C library, two tools and a test binary need nothing CMake adds) and a C99 compiler
+A plain `Makefile` (a C library, three tools and test binaries need nothing CMake adds) and a C99 compiler
 (`cc`, gcc here):
 
 ```sh
@@ -102,6 +104,40 @@ its length, is reported and left. `fsck.oofs` gives the library a map of a bit a
 library alone uses its second node buffer, a window of blocks a pass. From F6 it finds the intent log first: without
 `-y` it checks the volume as the next mount will see it, through the log's transactions, and says how many; with
 `-y` it writes them to their places first, as a mount would (point 52).
+
+### `oofs`, the command set
+
+For a machine without FUSE, and for what FUSE can't say (F7; [single.md](spec/single.md), points 54-63):
+
+```sh
+build/rel/oofs work.oofs ls -l /Apps            # TYPE CREA flags size modified name
+build/rel/oofs work.oofs info -x :/Apps/notes.txt   # every field and item (-x: the items' bytes)
+build/rel/oofs work.oofs cp -r ~/src :/src      # in (a type by extension), out, or within (all metadata kept)
+build/rel/oofs work.oofs settype /a.bin PNGf OODS   # type and creator (none for none)
+build/rel/oofs work.oofs flags /a.bin +hidden -archived
+build/rel/oofs work.oofs pack /Apps/Docs.app docs.oos      # a file or folder as one OO-Single file
+build/rel/oofs other.oofs unpack docs.oos /Apps            # and back, on any volume
+build/rel/oofs work.oofs bundle /Apps/Docs.app             # check a bundle; -m to make a folder one
+```
+
+Volume paths are from the root; a leading `:` marks one (required by `cp`, where either side may be the host's).
+The commands are `ls [-l]`, `info [-x]`, `cp [-r] [-f]`, `mkdir [-p]`, `rm [-r] [-f]`, `settype PATH TYPE
+[CREATOR]`, `flags PATH [+|-]FLAG...` (the words of `user.oofs.flags`; none shows them), `pack [-f] PATH FILE`,
+`unpack FILE PATH` and `bundle [-m [-t TYPE]] PATH`; `oofs` alone lists them. Names are UTF-8 on the command line
+and Latin-1 on the volume, as under `oofs-fuse`. What only reads (`ls`, `info`, `pack`, `cp` out, `bundle`
+without `-m`, `flags` with none) mounts the volume read-only; what writes refuses a volume with no log that wasn't
+unmounted cleanly (`fsck.oofs -y` first). `rm`, `settype` and `cp -f` refuse a
+`LOCKED` entry (`rm -f` removes it). Exit codes: 0 done, 1 failed (the reason on standard error), 2 usage, 4 a
+bundle with problems.
+
+**OO-Single** is a file's data, then its metadata (kind, flags, type, creator, dates, Finder info, its name in
+UTF-8 and its attribute stream whole), then a 32-byte footer with CRC-32Cs; a folder's data is its entries'
+OO-Single files, so a bundle travels as one file with its flag, type and creator. `unpack` checks the whole file
+before it writes anything, makes names one at a time inside the target (never a path), and removes what it made
+if it fails after that. **The bundle check** reads INFO with the library's manifest parser and reports, plainly and
+by line, every problem: the flag, the type and creator against the registry, the keys an application needs,
+`COMMAND`'s `.816` and each module present and of type `X816`, `DOCTYPE`'s extensions, icons and role, and every
+type and `class:` named registered. It changes nothing; `-m` sets `BUNDLE`, `APPL` and INFO's creator first.
 
 ## Mounting on Linux
 
@@ -275,7 +311,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
 | **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53; F6c: CRC-32C a byte at a time) |
-| F7 | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks |
+| **F7** | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks (built; points 54-63 proposed) |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),
 `oofs-fuse` (libfuse 3, the low-level interface, a file's ID as its inode), `mkfs.oofs` and `fsck.oofs`, and `oofs`,
