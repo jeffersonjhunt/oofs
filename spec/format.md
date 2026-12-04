@@ -852,7 +852,7 @@ was F3's: [point 32](#open-in-version-0)):
     driver, as `e2fsck` drops a bad extended attribute block. F5 also found that F3's `fsck.oofs` took the root's
     attribute stream's overflow records (ID 1, under 16) for orphans, which `-y` deleted; they are the root's now.
 
-***Raised at F6*** (crash safety). F6 does what each recommends; the owner decides:
+***Raised at F6*** (crash safety). decided by the owner on 2026-12-03 as recommended. F6 does what each recommends:
 
 46. **The intent log: whether, and its form.** The design gives F6 the log "if the harness shows it is needed", and
     the spec reserved its blocks. F6's power-cut harness (`tests/crash.c`: every write of seeded runs of the model's
