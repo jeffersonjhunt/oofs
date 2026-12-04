@@ -399,3 +399,7 @@ them; and any of the sectors written since the last barrier (a disk that reorder
 either way); and after a mount and unmount, fsck clean, and `-y` keeping the contents. It reports what broke by
 operation and by kind of cut, and each operation's writes, sectors and barriers. `-S` syncs after every
 operation; `-w` lists the writes; `-k N` keeps the reordered cut at write *N* as `crash-cut.img`.
+
+## Licence
+
+MIT, as the other OO-1 and OO-2 repositories: [LICENSE](LICENSE).
