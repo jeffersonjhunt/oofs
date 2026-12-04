@@ -53,6 +53,7 @@
 #define OOFS_EXT_REC        74      /* an extents tree leaf record: its key and 8 extents */
 #define OOFS_LENGTH_MAX     0xFFFFFFFFUL    /* a stream's greatest length: 4 GiB - 1 (format.md, point 3) */
 #define OOFS_LOG_SLOTS      512     /* the intent log's sectors the library uses at most (format.md, point 46) */
+#define OOFS_LOG_INDEX      64      /* the bytes of the index of the log's homes: a bit for each home modulo 512 */
 
 /* A record's streams */
 #define OOFS_FORK_DATA      0       /* a file's data */
@@ -265,7 +266,10 @@ struct oofs {
     /* F6: the intent log (log.c; format.md, "The intent log"). A change's writes to anything but a stream's bytes
      * go to the log, not their places; a read finds the latest copy there. Sectors 1 to log_done - 1 hold the
      * transactions committed; the open one's descriptor is at log_done and its sectors from log_done + log_desc
-     * to log_end - 1. log_map gives each log sector's home (0 for the header and descriptors). */
+     * to log_end - 1. log_map gives each log sector's home (0 for the header and descriptors). log_index has bit
+     * (home mod 512) set for every home put in log_map since the log was last emptied (point 53): a sector whose
+     * bit is clear isn't in the log, so most reads and writes skip the search of log_map. A bit is never cleared
+     * until the log is emptied, so a set bit means only "search". Memory only: rebuilt by every mount's scan. */
     uint32_t log_lba;               /* the log's first sector */
     uint32_t log_gen, log_seq;      /* the generation in its header; the next transaction's sequence */
     uint32_t log_lo, log_hi;        /* the least and greatest home in log_map */
@@ -281,6 +285,7 @@ struct oofs {
     uint8_t  fresh;                 /* the open transaction wrote stream bytes it brings inside a length */
     uint8_t  direct;                /* the write in hand is a stream's bytes: to their place, not the log */
     uint8_t  tx_undone;             /* the last transaction closed was undone */
+    uint8_t  log_index[OOFS_LOG_INDEX];
     uint32_t log_map[OOFS_LOG_SLOTS];
 };
 

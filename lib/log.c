@@ -25,7 +25,12 @@
  * hand the bytes to the stream or file that had those places. oofs_sync is a barrier.
  *
  * The context keeps each log sector's home (log_map, OOFS_LOG_SLOTS of them, 2 KiB): the library uses the log's
- * first OOFS_LOG_SLOTS sectors at most. */
+ * first OOFS_LOG_SLOTS sectors at most. An index of the homes (log_index, 64 bytes; point 53) has a bit for each
+ * home modulo 512, set when a home goes into log_map and cleared only when the log is emptied: a read or a write
+ * of sectors whose bits are all clear doesn't search log_map, and a read that must searches it from its end,
+ * stopping once it has the latest copy of each sector whose bit is set. At worst (every bit set, or a bit set for a
+ * sector the log doesn't hold) the search is the whole of log_map, as without the index. The index is memory only:
+ * nothing on the disk changes, and a mount's scan of the log builds it again. */
 #include <string.h>
 #include "oofs_int.h"
 
@@ -45,6 +50,50 @@ static int dev_write(struct oofs *v, uint32_t lba, uint32_t count, const void *b
     return v->dev->write(v->dev->user, lba, count, buf) ? OOFS_EIO : OOFS_OK;
 }
 
+/* ---- The index of the log's homes ---- */
+
+#define IX_BITS     (8u * OOFS_LOG_INDEX)
+
+static int ix_has(const struct oofs *v, uint32_t t)
+{
+    t &= IX_BITS - 1;
+    return (v->log_index[t >> 3] >> (t & 7)) & 1;
+}
+
+/* Log sector i's home is t (not 0): log_map, the index, and the least and greatest home. */
+static void ix_put(struct oofs *v, uint16_t i, uint32_t t)
+{
+    v->log_map[i] = t;
+    v->log_index[(t & (IX_BITS - 1)) >> 3] |= (uint8_t)(1u << (t & 7));
+    if (t < v->log_lo)
+        v->log_lo = t;
+    if (t > v->log_hi)
+        v->log_hi = t;
+}
+
+/* The log emptied: no homes. */
+static void ix_clear(struct oofs *v)
+{
+    memset(v->log_index, 0, sizeof v->log_index);
+    v->log_lo = 0xFFFFFFFFUL;
+    v->log_hi = 0;
+}
+
+/* Whether any of count sectors from lba may be in the log: 0 means none is. */
+static int ix_any(const struct oofs *v, uint32_t lba, uint32_t count)
+{
+    uint32_t s;
+
+    if (lba > v->log_hi || lba + count <= v->log_lo)
+        return 0;
+    if (count >= IX_BITS)
+        return 1;
+    for (s = 0; s < count; s++)
+        if (ix_has(v, lba + s))
+            return 1;
+    return 0;
+}
+
 void oofs_log_setup(struct oofs *v)
 {
     uint8_t ss = (uint8_t)(v->hdr.block_shift - OOFS_SECTOR_SHIFT);
@@ -56,8 +105,7 @@ void oofs_log_setup(struct oofs *v)
     v->log_desc = (uint16_t)(v->log_lim ? (TX_HDR + 4UL * v->log_lim + 4 + OOFS_SECTOR - 1) / OOFS_SECTOR : 0);
     v->log_gen = v->log_seq = 0;
     v->log_done = v->log_end = (uint16_t)(v->log_lim ? 1 : 0);
-    v->log_lo = 0xFFFFFFFFUL;
-    v->log_hi = 0;
+    ix_clear(v);
     v->log_replayed = 0;
     v->tx_depth = 0;
     v->tx_full = v->tx_freed = v->freed = v->fresh = v->direct = 0;
@@ -73,21 +121,45 @@ void oofs_log_off(struct oofs *v)
 
 /* ---- Reading and writing through the log ---- */
 
+/* Up to 32 sectors from lba: the latest copy of each the log holds, found from the log's end. want has a bit for
+ * each sector whose index bit is set; the search stops when it has found them all. */
+static int overlay_run(struct oofs *v, uint32_t lba, uint8_t count, uint8_t *buf)
+{
+    uint32_t want = 0, t;
+    uint16_t i;
+    uint8_t s;
+    int err;
+
+    for (s = 0; s < count; s++)
+        if (ix_has(v, lba + s))
+            want |= (uint32_t)1 << s;
+    for (i = v->log_end; want && i > 1; i--) {
+        t = v->log_map[i - 1];
+        if (t && t - lba < count && (want >> (t - lba) & 1)) {
+            err = dev_read(v, v->log_lba + i - 1, 1, buf + ((t - lba) << OOFS_SECTOR_SHIFT));
+            if (err)
+                return err;
+            want &= ~((uint32_t)1 << (t - lba));
+        }
+    }
+    return OOFS_OK;
+}
+
 int oofs_log_overlay(struct oofs *v, uint32_t lba, uint32_t count, uint8_t *buf)
 {
-    uint32_t t;
-    uint16_t i;
+    uint32_t n;
     int err;
 
     if (lba > v->log_hi || lba + count <= v->log_lo)
         return OOFS_OK;
-    for (i = 1; i < v->log_end; i++) {
-        t = v->log_map[i];
-        if (t && t - lba < count) {
-            err = dev_read(v, v->log_lba + i, 1, buf + ((t - lba) << OOFS_SECTOR_SHIFT));
-            if (err)
-                return err;
-        }
+    while (count) {
+        n = count < 32 ? count : 32;
+        err = overlay_run(v, lba, (uint8_t)n, buf);
+        if (err)
+            return err;
+        lba += n;
+        count -= n;
+        buf += n << OOFS_SECTOR_SHIFT;
     }
     return OOFS_OK;
 }
@@ -96,7 +168,7 @@ void oofs_log_forget(struct oofs *v, uint32_t lba, uint32_t count)
 {
     uint16_t i;
 
-    if (lba > v->log_hi || lba + count <= v->log_lo)
+    if (!ix_any(v, lba, count))
         return;
     for (i = 1; i < v->log_end; i++)
         if (v->log_map[i] - lba < count)
@@ -115,8 +187,10 @@ int oofs_log_write(struct oofs *v, uint32_t lba, uint32_t count, const uint8_t *
         return OOFS_ENOSPC;
     for (s = 0; s < count; s++) {
         t = lba + s;
-        for (i = v->log_end; i > from && v->log_map[i - 1] != t; i--)
-            ;
+        i = from;                       /* not in the log, if its index bit is clear */
+        if (ix_has(v, t))
+            for (i = v->log_end; i > from && v->log_map[i - 1] != t; i--)
+                ;
         if (i <= from && v->log_end >= v->log_lim)
             i = 0;                      /* no room */
         else if (i <= from)
@@ -132,11 +206,8 @@ int oofs_log_write(struct oofs *v, uint32_t lba, uint32_t count, const uint8_t *
             return OOFS_ENOSPC;
         }
         if (i == v->log_end + 1) {
-            v->log_map[v->log_end++] = t;
-            if (t < v->log_lo)
-                v->log_lo = t;
-            if (t > v->log_hi)
-                v->log_hi = t;
+            ix_put(v, v->log_end, t);
+            v->log_end++;
         }
         if (!run) {
             p = (uint16_t)(i - 1);
@@ -245,11 +316,7 @@ int oofs_log_scan(struct oofs *v)
                 t = oofs_get32le(b + k);
                 if (t < OOFS_HDR_SECTOR || t >= secs || (t >= v->log_lba && t - v->log_lba < v->log_lim))
                     return OOFS_ECORRUPT;
-                v->log_map[pos + D + i] = t;
-                if (t < v->log_lo)
-                    v->log_lo = t;
-                if (t > v->log_hi)
-                    v->log_hi = t;
+                ix_put(v, (uint16_t)(pos + D + i), t);
             }
         }
         for (j = 0; j < D; j++)
@@ -315,8 +382,7 @@ int oofs_log_reset(struct oofs *v)
     v->log_gen++;
     v->log_seq = 0;
     v->log_done = v->log_end = 1;
-    v->log_lo = 0xFFFFFFFFUL;
-    v->log_hi = 0;
+    ix_clear(v);
     v->xsec_lba = 0;                    /* v->sec was used */
     return OOFS_OK;
 }
