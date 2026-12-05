@@ -1,12 +1,12 @@
 /* golden.c: makes the golden images tests/test_tools.py decodes by the spec alone and compares, made again, with
  * the committed (gzipped) bytes. Each is a 1 MiB volume of 1 KiB blocks and 2 KiB nodes, made at a fixed time.
  *
- * The catalog image, tests/golden/v0-cat-1m.oofs: nested folders and empty files, names in mixed case and
+ * The catalog image, tests/golden/v1-cat-1m.oofs: nested folders and empty files, names in mixed case and
  * Latin-1, and enough long names that the catalog grows past its first two nodes, splits its root, and is two
  * deep. Some entries are renamed, moved and removed after they are made, so the image holds the result of each
  * call.
  *
- * The files image, tests/golden/v0-files-1m.oofs (F3): files of 0, 1, 1,024, 1,025, 5,000 and 102,400 bytes, one
+ * The files image, tests/golden/v1-files-1m.oofs (F3): files of 0, 1, 1,024, 1,025, 5,000 and 102,400 bytes, one
  * of 12 blocks fragmented into the extents tree (3 extents in its record, 8 in one overflow record and 1 in a
  * second) by a file written in turns with it and then removed, one grown past its end over a gap and one
  * truncated, and a folder with an attribute stream (one comment item). Byte i of the file made with seed s is

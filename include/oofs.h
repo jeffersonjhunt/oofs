@@ -3,7 +3,7 @@
  * The rules (README.md, "Rules for the C"): C99 with no floating point, variable-length arrays or recursion; no
  * malloc (the caller gives a context holding the buffers); on-disk bytes only through the accessors; a small
  * stack; the block device and the clock as callbacks; errors as return codes. The format is spec/format.md,
- * version 0.
+ * version 1 (frozen; version 0's layout, which this library no longer reads).
  *
  * F1 has: the error codes, the accessors, CRC-32, FAT dates, the name rules, the block device and clock callbacks,
  * the volume header and its alternate, the bitmap, making a volume (oofs_mkfs), mount and unmount as far as the
@@ -35,7 +35,7 @@
 
 #include <stdint.h>
 
-#define OOFS_VERSION        0       /* the format version this library reads and writes, and no other */
+#define OOFS_VERSION        1       /* the format version this library reads and writes, and no other */
 #define OOFS_SECTOR         512     /* the block device's sector, in bytes */
 #define OOFS_SECTOR_SHIFT   9
 #define OOFS_HDR_SECTOR     2       /* the primary header: bytes 1024-1535 of the volume */

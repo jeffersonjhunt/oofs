@@ -19,9 +19,12 @@ import tempfile
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GOLDEN = os.path.join(ROOT, "tests", "golden", "v0-1m.oofs.gz")
-GOLDEN_CAT = os.path.join(ROOT, "tests", "golden", "v0-cat-1m.oofs.gz")
-GOLDEN_FILES = os.path.join(ROOT, "tests", "golden", "v0-files-1m.oofs.gz")
+GOLDEN = os.path.join(ROOT, "tests", "golden", "v1-1m.oofs.gz")
+GOLDEN_CAT = os.path.join(ROOT, "tests", "golden", "v1-cat-1m.oofs.gz")
+GOLDEN_FILES = os.path.join(ROOT, "tests", "golden", "v1-files-1m.oofs.gz")
+# version 0's, the draft's: kept as images every tool refuses (spec/format.md, "The version rule"), and as the proof
+# that version 1 is their layout with only the version changed
+GOLDEN_V0 = {GOLDEN: "v0-1m.oofs.gz", GOLDEN_CAT: "v0-cat-1m.oofs.gz", GOLDEN_FILES: "v0-files-1m.oofs.gz"}
 
 failures = []
 count = 0
@@ -212,14 +215,19 @@ def test_damage(t):
         check("primary header restored from the alternate" in r.stdout, f"primary {what}: restored")
         expect(t, p, 0, f"after restoring the primary ({what})", "-n")
 
-    # The version: another version's volume is an operational error, naming both.
-    p = fresh(t, base, "f.img")
-    for off in (HDR, alt):
-        h = header(p, off)
-        h[4:6] = b"\x01\x00"
-        put_header(p, h, off)
-    r = expect(t, p, 8, "version 1 in both copies", "-n")
-    check("version 1; this is version 0" in r.stdout, "the version message names both")
+    # The version: another version's volume is an operational error, naming both; a later one (2) and the
+    # draft's (0) alike, the draft's with a word on what to do.
+    for v in (2, 0):
+        p = fresh(t, base, "f.img")
+        for off in (HDR, alt):
+            h = header(p, off)
+            struct.pack_into("<H", h, 4, v)
+            put_header(p, h, off)
+        r = expect(t, p, 8, f"version {v} in both copies", "-n")
+        check(f"version {v}; this is version 1" in r.stdout, f"version {v}: the message names both")
+        check(("the draft before the format froze" in r.stdout) == (v == 0), f"version {v}: the draft's word")
+        expect(t, p, 8, f"version {v} in both copies, -y", "-y")
+        check(header(p)[4:6] == bytes([v, 0]), f"version {v}: -y writes nothing")
 
     # A CRC: the primary's.
     p = fresh(t, base, "f.img")
@@ -335,8 +343,31 @@ def test_damage(t):
     expect(t, t.path("missing.img"), 8, "a missing image")
 
 
+def test_golden_v0(t):
+    """Version 0's golden images, the draft's: each refused by fsck.oofs (8, naming both versions and saying what to
+    do; nothing written, even with -y), and each, with its two headers' version set to 1 and their CRCs made good,
+    the bytes of version 1's image: the layout didn't change. (oofs's refusal: tests/test_oofs.py.)"""
+    for v1, name in GOLDEN_V0.items():
+        p = t.path("v0-" + name[:-3])
+        with gzip.open(os.path.join(ROOT, "tests", "golden", name), "rb") as src, open(p, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        before = sha(p)
+        r = expect(t, p, 8, f"{name}: refused", "-n")
+        check("version 0; this is version 1" in r.stdout and "the draft before the format froze" in r.stdout,
+              f"{name}: the message names both, and says what to do")
+        expect(t, p, 8, f"{name}: refused with -y", "-y")
+        check(sha(p) == before, f"{name}: nothing written")
+        for off in (HDR, alt_offset(p)):
+            h = header(p, off)
+            check(struct.unpack_from("<H", h, 4)[0] == 0, f"{name}: version 0 at {off}")
+            struct.pack_into("<H", h, 4, 1)
+            put_header(p, h, off)
+        with gzip.open(v1, "rb") as f:
+            check(hashlib.sha256(f.read()).hexdigest() == sha(p), f"{name}: version 1's bytes but the version")
+
+
 def test_golden(t):
-    """The committed version-0 image: fsck clean, and its bytes as the spec's "A new volume" says. mkfs.oofs
+    """The committed version-1 image: fsck clean, and its bytes as the spec's "A new volume" says. mkfs.oofs
     makes the same bytes today: its root leaf comes from the node layer's insert and the catalog's record builders,
     so this pins them to the spec's new volume."""
     p = t.path("golden.img")
@@ -347,7 +378,7 @@ def test_golden(t):
     r = t.mkfs(q, "-s", "1M", "-L", "Golden", "-T", "2026-12-03T12:00:00")
     check(r.returncode == 0 and sha(q) == sha(p), "mkfs.oofs makes the golden image's bytes again")
     h = header(p)
-    check(bytes(h[0:4]) == b"OOFS" and struct.unpack_from("<H", h, 4)[0] == 0, "golden: magic, version 0")
+    check(bytes(h[0:4]) == b"OOFS" and struct.unpack_from("<H", h, 4)[0] == 1, "golden: magic, version 1")
     check(h[6] == 10 and h[7] == 12 and h[8] == 0 and h[9] == 0, "golden: shifts, encoding, copy")
     check(struct.unpack_from("<H", h, 0x0A)[0] == 1, "golden: CLEAN")
     check(u32(h, 0x0C) == 1024, "golden: total_blocks")
@@ -659,6 +690,7 @@ def main():
         test_mkfs_refuses(t)
         test_damage(t)
         test_golden(t)
+        test_golden_v0(t)
         test_golden_catalog(t)
         test_golden_files(t)
     print(f"test_tools ({args.bin}): {count} checks, {len(failures)} failed")

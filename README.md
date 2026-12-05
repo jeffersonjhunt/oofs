@@ -20,7 +20,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 
 | Path | What |
 |---|---|
-| [`spec/format.md`](spec/format.md) | the on-disk format, version 0: the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, the points decided at F0 and those still open |
+| [`spec/format.md`](spec/format.md) | the on-disk format, version 1 (frozen; version 0's layout): the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, the version rule, and the points decided at F0-F7 |
 | [`spec/single.md`](spec/single.md) | *proposed at F7:* OO-Single, the transfer format (its footer, its metadata, a folder and a bundle, a reader's rules), the manifest's grammar and keys, and the bundle check's rules |
 | [`spec/order.md`](spec/order.md) | how a name becomes a key: the fold to lower case and the 256-place order |
 | `spec/order.bin`, `spec/fold.bin` | the order and fold tables, 256 bytes each (generated) |
@@ -38,7 +38,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs`, `fsck.oofs` and `oofs` (`oofs.c`; with `vol.c`, paths and names on a volume; `osg.c`, pack and unpack; `bundle.c`, the bundle check; `tool.h` between them) |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
-| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping; `single.c` for OO-Single, the manifest and the bundle check), the model test (`model.c`), the fuzzer (`fuzz.c`: damaged images and OO-Single files), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`; `test_oofs.py` for `oofs`, with an OO-Single writer of its own from the spec), the golden images (`golden/`: a new volume, and a catalog and files made by `golden.c`), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
+| [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping; `single.c` for OO-Single, the manifest and the bundle check), the model test (`model.c`), the fuzzer (`fuzz.c`: damaged images and OO-Single files), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`; `test_oofs.py` for `oofs`, with an OO-Single writer of its own from the spec), the golden images (`golden/`: format version 1's new volume, and its catalog and files made by `golden.c`; version 0's three, kept as images every tool refuses and as the proof that version 1 changed only the version), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
 | [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx, real workloads, extended attributes and `oofs`'s OO-Single round trip; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
@@ -325,8 +325,11 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
 
 ## The plan
 
-The design's stages, each ending with its tests and a clean `fsck.oofs`. Until the format is frozen as version 1,
-before OODOS 2.x's driver ships, images are disposable: a volume's version must match the tool's exactly.
+The design's stages, each ending with its tests and a clean `fsck.oofs`. The format is frozen as **version 1**
+(tag `format-1`, for OODOS 2.0: the owner, 2026-12-05): version 0's layout with the header's `version` 1. A volume
+made from here on is kept: a later version only adds, under [the version rule](spec/format.md#the-version-rule).
+Version 0, the draft, was disposable and is no longer read: every tool refuses it, naming both versions; copy its
+files off with the tools from before `format-1` and make the volume again.
 
 | Stage | What |
 |---|---|
@@ -338,6 +341,7 @@ before OODOS 2.x's driver ships, images are disposable: a volume's version must 
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
 | **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53; F6c: CRC-32C a byte at a time) |
 | **F7** | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks (built; points 54-63 proposed) |
+| **F8** | the freeze: format version 1, version 0's layout, with its golden images; version 0 refused (built) |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),
 `oofs-fuse` (libfuse 3, the low-level interface, a file's ID as its inode), `mkfs.oofs` and `fsck.oofs`, and `oofs`,
@@ -386,7 +390,8 @@ documentation or any other specification.
 
 `fsck.oofs` after every test; a model test (random operations against the library and an in-memory model); fuzzing
 mount and `fsck.oofs` with damaged images; a power-cut harness; pjdfstest, fsx and real workloads through FUSE;
-and golden images, one for each format version, read by every build.
+and golden images, one set for each format version, read by every build: version 1's read clean and made again
+byte for byte, version 0's refused.
 
 **The power-cut harness** (`tests/crash.c`, F6) runs seeded sequences of the model's operations (create, mkdir,
 write, overwrite, a gap, truncate both ways, rename, move, a rename over a file and a create with its type as

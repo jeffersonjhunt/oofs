@@ -100,6 +100,11 @@ static void open_vol(int rw)
     oofs_init(&v, &dev.dev, oofs_hostclock, &clk, nodes, OOFS_NODE_MAX);
     memcpy(v.writer, "OOFL", 4);
     err = oofs_mount(&v, (uint8_t)(OOFS_MOUNT_NOATIME | (rw ? 0 : OOFS_MOUNT_RDONLY)));
+    if (err == OOFS_EVERSION) {
+        oofs_filedev_close(&dev);
+        die("%s: OOFS format version %u; this reads version %d only%s", image, (unsigned)v.hdr.version, OOFS_VERSION,
+            v.hdr.version == 0 ? " (version 0 was the draft before the format froze: make the volume again)" : "");
+    }
     if (err) {
         oofs_filedev_close(&dev);
         die("%s: %s%s", image, oofs_strerror(err),

@@ -1,4 +1,4 @@
-# OOFS names: the fold and the order, version 0
+# OOFS names: the fold and the order, format version 1
 
 How a name becomes a catalog key, so that a plain byte compare of two keys puts a folder's entries in dictionary
 order and finds a name whatever its case. The rules here are the owner's decisions of 2026-12-03 in the design

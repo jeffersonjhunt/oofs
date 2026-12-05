@@ -64,6 +64,9 @@ static void header_error(struct chk *c, const char *which, int err, const char *
         error(c, which[0] == 'p' ? "the primary header is format version %lu; this is version %lu"
                                  : "the alternate header is format version %lu; this is version %lu",
               h->version, OOFS_VERSION);
+        if (h->version == 0)
+            info(c, "version 0 was the draft before the format froze, and isn't read: copy the files off with an "
+                    "oofs from before format-1, then make the volume again", 0, 0);
         break;
     case OOFS_ECORRUPT:
         if (why) {

@@ -1,4 +1,4 @@
-/* mkfs.oofs: make an OOFS volume (format version 0) in an image file or on a device. */
+/* mkfs.oofs: make an OOFS volume (format version 1) in an image file or on a device. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
