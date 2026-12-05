@@ -271,10 +271,14 @@ static void test_header(void)
     oofs_hdr_encode(&h, a);
     a[0x1FC] ^= 1;
     CHECK_EQ(oofs_hdr_decode(a, &g), OOFS_ECORRUPT);
-    x = h; x.version = 1;
+    x = h; x.version = 2;                                   /* a later version: refused by its number */
     oofs_hdr_encode(&x, a);
     CHECK_EQ(oofs_hdr_decode(a, &g), OOFS_EVERSION);
-    CHECK_EQ(g.version, 1);
+    CHECK_EQ(g.version, 2);
+    x = h; x.version = 0;                                   /* version 0, the draft: refused too */
+    oofs_hdr_encode(&x, a);
+    CHECK_EQ(oofs_hdr_decode(a, &g), OOFS_EVERSION);
+    CHECK_EQ(g.version, 0);
     oofs_hdr_encode(&h, a);
     a[0x150] = 1;                                           /* a reserved byte, with a good CRC */
     oofs_put32le(a + 0x1FC, oofs_crc32(0, a, 0x1FC));

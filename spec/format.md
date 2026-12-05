@@ -1,4 +1,4 @@
-# The OOFS on-disk format, version 0
+# The OOFS on-disk format, version 1
 
 The byte-level layout of an OOFS volume: what `liboofs`, `mkfs.oofs` and `fsck.oofs` read and write. The design
 behind it, and why, is oodos's design record,
@@ -6,10 +6,12 @@ behind it, and why, is oodos's design record,
 oodos `fc61ea7`). OOFS takes its shape from HFS (a B-tree catalog, file IDs, threads, extents with an overflow
 tree) and is not compatible with it.
 
-**Version 0 is a working draft.** Images made to it are disposable: a driver refuses any volume whose version isn't
-its own ([the version rule](#the-version-rule)). Version 1 is the first frozen one, before OODOS 2.x's driver ships.
-The points this spec raised were decided by the owner on 2026-12-03 ([Decided at F0](#decided-at-f0)); what is
-still to decide is marked ***proposed*** and gathered in [Open in version 0](#open-in-version-0).
+**Version 1 is frozen** (the owner, 2026-12-05, for OODOS 2.0; oofs tag `format-1`). Its layout is version 0's,
+the working draft's, unchanged: the header's `version` is the only byte that differs. A later version only adds,
+under [the version rule](#the-version-rule), and version 0's images, declared disposable, are no longer read. The
+points this spec raised while it was version 0 were all decided by the owner, on 2026-12-03 and 2026-12-04
+([Decided at F0](#decided-at-f0), [the later points](#open-in-version-0)); they keep the words they were decided
+in, "version 0" among them, and hold for version 1.
 
 Contents: [conventions](#conventions), [the volume](#the-volume), [the volume header](#the-volume-header),
 [reserved IDs](#reserved-file-ids), [extents and streams](#extents-and-streams), [the bitmap](#the-allocation-bitmap),
@@ -27,8 +29,8 @@ Contents: [conventions](#conventions), [the volume](#the-volume), [the volume he
 - **Offsets** are in bytes, in hex with `0x` where a structure is long, from the start of the structure the table
   describes. Every field's offset and width is given, because the C reads and writes each field by accessors
   (`get16le`, `put32le`), never by laying a struct over a buffer.
-- **Reserved** bytes and bits are written as 0 and, in version 0, a reader refuses a volume where they aren't
-  (`fsck.oofs` reports them). A later version may give one a meaning.
+- **Reserved** bytes, bits and values are written as 0 and, in version 1, a reader refuses a volume where they
+  aren't (`fsck.oofs` reports them). Only a later version may give one a meaning ([the version rule](#the-version-rule)).
 - **Block** is the volume's allocation unit, *B* bytes; **node** is a B-tree's unit, *N* bytes. A **block
   number** is a `u32` counted from the volume's first byte (block 0).
 - **Alignment.** Every multi-byte field inside a node is at an even offset, so a 16-bit load reaches it; the
@@ -60,10 +62,10 @@ volume's last 512 bytes.
 | Offset | Width | Field | Meaning and valid values |
 |---|---|---|---|
 | `0x000` | `char[4]` | `magic` | `OOFS` (`4F 4F 46 53`) |
-| `0x004` | `u16` | `version` | the format's version: **0** ([the version rule](#the-version-rule)) |
+| `0x004` | `u16` | `version` | the format's version: **1** ([the version rule](#the-version-rule)) |
 | `0x006` | `u8` | `block_shift` | log2 of *B*, 9-16 |
 | `0x007` | `u8` | `node_shift` | log2 of *N*, 11-13 |
-| `0x008` | `u8` | `name_encoding` | **0**: Latin-1 ([order.md](order.md)). Any other value is refused in version 0; 1 is kept for UTF-8 |
+| `0x008` | `u8` | `name_encoding` | **0**: Latin-1 ([order.md](order.md)). Any other value is refused in version 1; 1 is kept for UTF-8 |
 | `0x009` | `u8` | `copy` | 0 in the primary, 1 in the alternate |
 | `0x00A` | `u16` | `volume_flags` | bit 0 `CLEAN`: the volume isn't mounted for writing, and was last unmounted cleanly; cleared (and written) when a driver mounts it read-write, set again at its unmount. Bit 1 `LOCKED`: a driver mounts it read-only. Bit 2 `DAMAGED`: a driver or `fsck.oofs` found it inconsistent; mounting it read-write waits for `fsck.oofs`. Bits 3-15 reserved |
 | `0x00C` | `u32` | `total_blocks` | blocks in the volume. At least enough for the structures below; the volume's length is `total_blocks` × *B*, at most 2^32 − 1 blocks |
@@ -117,7 +119,7 @@ IDs are `u32`. Files and folders get theirs from `next_id`; the system's are fix
 | 3 | the extents overflow tree (has no overflow; the number is kept for symmetry and `fsck.oofs`'s reports) |
 | 4 | the bitmap |
 | 5 | the intent log |
-| 6 | kept for a bad-blocks list (none in version 0) |
+| 6 | kept for a bad-blocks list (none in version 1) |
 | 7-15 | reserved |
 | 16 up | files and folders |
 
@@ -137,7 +139,7 @@ A stream's extents, in order, cover its blocks in order: the first extent's firs
 In a list of extents (a record's, a header's, an overflow record's) the used ones come first and the unused ones
 fill the rest. `start` + `count` ≤ `total_blocks`, and no block is in two extents anywhere on the volume.
 
-**How many blocks a stream has.** A file's data or attribute stream has exactly ⌈length / *B*⌉ blocks in version 0
+**How many blocks a stream has.** A file's data or attribute stream has exactly ⌈length / *B*⌉ blocks in version 1
 (none when its length is 0); the bytes past the length in its last block are undefined, and written as 0. A
 B-tree's length is always its blocks × *B*, a multiple of *N*: node *k* is the stream's bytes *k*·*N* to
 (*k*+1)·*N* − 1.
@@ -580,14 +582,49 @@ node's catalog has about 5,600 leaves and index nodes of about 100 children: dep
 
 ## The version rule
 
-The header's `version` is the format's. **Until version 1 is frozen, a driver or tool reads only volumes of its own
-version, exactly,** and refuses any other with an error that names both versions; nothing converts. Images made to
-version 0 are disposable, and the golden image for each version stays in the repository for as long as that
-version is read by anything. What a later version may add, and how a reader treats a newer volume, is version 1's
-rule to write when it is frozen.
+The header's `version` is the format's. **Version 1 is frozen:** every byte, field, value and rule this spec gives
+stays as it is, and a later version is written as additions to it, never as a change to what a version 1 volume
+holds or means.
 
-The tables in [order.md](order.md) are part of the format: a change to them changes every key, so it is a new
-version.
+**What a reader reads.** A driver or tool reads the versions it names, and refuses any other with an error that
+names both; it never guesses, and nothing converts a volume in place.
+
+- **A version above its own: refused,** read or written, even read-only. A later version may give a reserved
+  byte, bit or value a meaning that this reader would misread, or destroy by writing it back as 0.
+- **Version 0, the draft: refused.** Its images were declared disposable while it was a draft, and version 1
+  doesn't read them, though the bytes would pass: a version 0 image is a draft's, not a frozen volume. To keep
+  what one holds, copy its files off with the tools from before `format-1` and make the volume again. OODOS
+  reports `E_BADFS`; `fsck.oofs` exits 8 (an operational error), `oofs` and `oofs-fuse` refuse to mount it.
+- **A later reader that reads version 1 too** reads it as this spec says, and keeps a version 1 volume version 1:
+  making a volume of a later version is `mkfs.oofs`'s choice (or a tool's that says it converts), never a side
+  effect of mounting. Which versions a reader reads, it says (OODOS in its books and by the file group's
+  interface version).
+
+**What a later version may add, and how.**
+
+- **Any change on disk is a new version number,** never a new meaning under 1: a field, record, item layout or
+  structure added or widened; a reserved byte, bit or value given a meaning (`name_encoding` 1 for UTF-8, a
+  reserved file ID, a flag bit, a record kind, a node check in the 4 bytes each node keeps for one); a rule
+  loosened that a version 1 reader enforces. The new version's spec says what it adds over version 1.
+- **Reserved stays 0 both ways** until a version gives it a meaning: a version 1 writer writes 0, a version 1
+  reader refuses a volume where it isn't 0.
+- **The start of the header doesn't move:** `magic` and `version` stay at `0x000`-`0x005` of the 512 bytes at
+  byte 1024, with the CRC-32 at `0x1FC`, so that every reader, of any version, can find the version and refuse
+  what it doesn't read.
+- **The tables in [order.md](order.md) are part of the format:** a change to them changes every key, so it is a
+  new version.
+- **The structures' own version fields** (the attribute stream's `OOAT` and the intent log's `OOLG` and `OOTX`)
+  are 0 in format version 1 and change only with the format's version.
+- **Not a change to the format:** a registry code or extension added to [registry.md](registry.md) (it grows by
+  additions only), an attribute-stream item under a tag not yet used (the items' values are opaque to the
+  driver, and the stream's rules don't change), and anything in the drivers and tools that writes only what
+  version 1 allows.
+
+OO-Single ([single.md](single.md)) has its own version, apart from the volume's; this freeze is the volume's.
+
+The golden images in `tests/golden/` hold the rule to the code: version 1's three, read clean and made again
+byte for byte by every build; and version 0's three, kept as images every tool refuses, and as the proof that
+version 1 is their layout with only the version changed.
 
 ## Decided at F0
 

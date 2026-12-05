@@ -13,11 +13,14 @@ Standard library only. Images go in a temporary directory (TMPDIR).
 
 import argparse
 import filecmp
+import gzip
 import os
 import struct
 import subprocess
 import sys
 import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 failures = []
 count = 0
@@ -149,6 +152,14 @@ def test_usage(t):
     check(r.returncode == 1 and "missing.oofs" in r.stderr, "a missing image: exit 1, named")
     r = t.oofs(img, "ls", "/nosuch")
     check(r.returncode == 1 and "nosuch: no such" in r.stderr.lower(), "ls of nothing: exit 1 (%s)" % r.stderr)
+    # version 0's golden image, the draft's: refused, read or written, naming both versions
+    v0 = t.path("v0.oofs")
+    with gzip.open(os.path.join(ROOT, "tests", "golden", "v0-1m.oofs.gz"), "rb") as src, open(v0, "wb") as dst:
+        dst.write(src.read())
+    for args in (["ls"], ["mkdir", "/x"]):
+        r = t.oofs(v0, *args)
+        check(r.returncode == 1 and "format version 0; this reads version 1 only" in r.stderr
+              and "the draft before the format froze" in r.stderr, "version 0 refused: %s (%s)" % (args[0], r.stderr))
 
 
 def test_files(t):

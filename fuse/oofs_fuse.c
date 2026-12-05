@@ -1301,6 +1301,12 @@ int main(int argc, char **argv)
     oofs_init(&fs.v, &fs.dev.dev, oofs_hostclock, &fs.clk, fs.nodes, OOFS_NODE_MAX);
     memcpy(fs.v.writer, "OOFL", 4);
     err = oofs_mount(&fs.v, (uint8_t)((fs.ro ? OOFS_MOUNT_RDONLY : 0) | (fs.noatime ? OOFS_MOUNT_NOATIME : 0)));
+    if (err == OOFS_EVERSION) {
+        fprintf(stderr, "oofs-fuse: %s: OOFS format version %u; this reads version %d only%s\n", c.image,
+                (unsigned)fs.v.hdr.version, OOFS_VERSION, fs.v.hdr.version == 0
+                ? " (version 0 was the draft before the format froze: make the volume again)" : "");
+        return 8;
+    }
     if (err) {
         fprintf(stderr, "oofs-fuse: %s: %s%s\n", c.image, oofs_strerror(err),
                 err == OOFS_EDAMAGED ? " (run fsck.oofs)" : err == OOFS_EROFS ? " (mount it with -o ro)" : "");

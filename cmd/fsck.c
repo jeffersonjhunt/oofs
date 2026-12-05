@@ -1,4 +1,4 @@
-/* fsck.oofs: check an OOFS volume (format version 0) and repair what it safely may. */
+/* fsck.oofs: check an OOFS volume (format version 1) and repair what it safely may. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <stdio.h>
