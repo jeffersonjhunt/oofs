@@ -29,6 +29,19 @@
 /* The node size of the mounted (or checked) volume. */
 #define OOFS_NSIZE(v)       ((uint16_t)(1u << (v)->hdr.node_shift))
 
+/* The accessors as plain loads and stores, on a little-endian CPU that takes a word at any address: the 65C816. */
+#if defined(__OOCC_LARGE__)
+#define oofs_get16le(p)     (*(const uint16_t *)(p))
+#define oofs_get32le(p)     (*(const uint32_t *)(p))
+#define oofs_put16le(p, x)  ((void)(*(uint16_t *)(p) = (x)))
+#define oofs_put32le(p, x)  ((void)(*(uint32_t *)(p) = (x)))
+#endif
+
+/* What the context remembers between calls forgotten (oofs.h's struct oofs, "What is remembered"; dev.c). */
+void oofs_forget(struct oofs *v);
+/* 1 if a call may remember, and use what is remembered: a mounted volume, and no transaction open. */
+#define OOFS_REMEMBER(v)    ((v)->remember && !(v)->tx_depth)
+
 /* ---- A node in a buffer of N bytes (no I/O) ---- */
 uint16_t oofs_nd_count(const uint8_t *b);
 uint16_t oofs_nd_off(const uint8_t *b, uint16_t N, uint16_t i);     /* record i's offset; i = count: free space */

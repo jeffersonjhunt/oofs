@@ -23,7 +23,7 @@ uint16_t oofs_nd_count(const uint8_t *b)
 
 uint16_t oofs_nd_off(const uint8_t *b, uint16_t N, uint16_t i)
 {
-    return oofs_get16le(b + N - 2 - 2 * (uint32_t)i);
+    return oofs_get16le(b + (uint16_t)(N - 2 - 2 * i));
 }
 
 uint16_t oofs_nd_len(const uint8_t *b, uint16_t N, uint16_t i)
@@ -219,6 +219,10 @@ static int node_io(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_
 
 int oofs_node_read(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t *buf)
 {
+    if (buf == v->node)
+        v->held = 0;
+    if (buf == v->node2)
+        v->held2 = 0;
     return node_io(v, t, k, buf, 0);
 }
 

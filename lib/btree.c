@@ -73,8 +73,9 @@ static uint32_t child_of(const struct oofs_tree *t, const uint8_t *rec)
 
 int oofs_bt_read(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t *b, uint16_t h)
 {
-    uint16_t N = OOFS_NSIZE(v), n, i, len, K;
+    uint16_t N = OOFS_NSIZE(v), n, i, len, K, o, next, lim, at;
     const uint8_t *r;
+    uint8_t cat = t->tree == OOFS_TREE_CATALOG;
     int err;
 
     if (k == 0 || k >= t->nodes)
@@ -83,33 +84,64 @@ int oofs_bt_read(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t 
     if (err)
         return err;
     n = oofs_nd_count(b);
-    if (!oofs_nd_valid(b, N) || n == 0 || b[9] != h || b[8] != (h == 1 ? OOFS_NK_LEAF : OOFS_NK_INDEX)
-        || oofs_get32le(b + 12) != 0)
+    if (n == 0 || b[9] != h || b[8] != (h == 1 ? OOFS_NK_LEAF : OOFS_NK_INDEX) || oofs_get32le(b + 12) != 0
+        || (uint32_t)2 * (n + 1) > (uint32_t)N - OOFS_ND_DESC)
         return OOFS_ECORRUPT;
-    for (i = 0; i < n; i++) {
-        r = oofs_nd_rec(b, N, i);
-        len = oofs_nd_len(b, N, i);
+    /* oofs_nd_valid's rules of the offsets, and each record's key, in one pass: this is most of a search's time on the
+     * 65C816, so oofs_nd_off, oofs_nd_len and oofs_key_size are written out. A record is looked at once its end is
+     * known to be inside the node. */
+    at = (uint16_t)(N - 2);             /* where record i's offset is */
+    lim = (uint16_t)(N - 2 * (n + 1));
+    o = oofs_get16le(b + at);
+    if (o != OOFS_ND_DESC)
+        return OOFS_ECORRUPT;
+    for (i = n; i; i--) {
+        at = (uint16_t)(at - 2);
+        next = oofs_get16le(b + at);
+        if (next <= o || (next & 1) || next > lim)
+            return OOFS_ECORRUPT;
+        r = b + o;
+        len = (uint16_t)(next - o);
+        o = next;
         if (len < 6)
             return OOFS_ECORRUPT;
-        K = oofs_key_size(t, r);
+        K = cat ? (uint16_t)((5u + r[4] + 1u) & ~1u) : 10;
         if (h > 1) {
-            if (len != K + 4 || child_of(t, r) == 0 || child_of(t, r) >= t->nodes)
+            if (len != K + 4 || oofs_get32le(r + K) == 0 || oofs_get32le(r + K) >= t->nodes)
                 return OOFS_ECORRUPT;
-        } else if (t->tree == OOFS_TREE_CATALOG ? len < K + 2 : len != 74) {
+        } else if (cat ? len < K + 2 : len != 74) {
             return OOFS_ECORRUPT;
         }
     }
     return OOFS_OK;
 }
 
+/* Node k of height h for a descent, into b: read and checked, but if it is there already. A buffer's node is
+ * remembered (v->held, v->held2) only for the catalog, between transactions. */
+static int bt_hold(struct oofs *v, const struct oofs_tree *t, uint32_t k, uint8_t *b, uint16_t h)
+{
+    uint32_t *held = b == v->node ? &v->held : &v->held2;
+    int err;
+
+    if (k && *held == k && b[9] == h)
+        return OOFS_OK;
+    err = oofs_bt_read(v, t, k, b, h);
+    if (!err)
+        *held = k;
+    return err;
+}
+
 /* Descend from the root to the leaf where key belongs, filling v->path and leaving the leaf in b. 1 if the leaf
- * holds key (at v->path[0].idx), 0 if not (idx is where it would go), or an error. v->below notes a key under an
+ * holds key (at v->path[0].idx), 0 if not (idx is where it would go), or an error. Between transactions, a descent of
+ * the catalog into v->node passes its index nodes through v->node2, so that both buffers' nodes may serve the next
+ * (bt_hold). v->below notes a key under an
  * index node's first, which a sound tree never meets but at its leftmost nodes. */
-static int descend(struct oofs *v, struct oofs_tree *t, const uint8_t *key, uint8_t *b)
+static int descend(struct oofs *v, struct oofs_tree *t, const uint8_t *key, uint8_t *leaf)
 {
     uint16_t N = OOFS_NSIZE(v), h, lo, hi, mid, n, i;
     uint32_t k = t->root;
     struct oofs_path *p;
+    uint8_t *b, hold = t == &v->cat && leaf == v->node && OOFS_REMEMBER(v);
     int c, err;
 
     v->below = 0;
@@ -117,7 +149,8 @@ static int descend(struct oofs *v, struct oofs_tree *t, const uint8_t *key, uint
         return k ? OOFS_ECORRUPT : 0;
     v->path[t->depth - 1].left = v->path[t->depth - 1].right = 0;
     for (h = t->depth; h >= 1; h--) {
-        err = oofs_bt_read(v, t, k, b, h);
+        b = hold && h > 1 ? v->node2 : leaf;
+        err = hold ? bt_hold(v, t, k, b, h) : oofs_bt_read(v, t, k, b, h);
         if (err)
             return err;
         n = oofs_nd_count(b);
@@ -556,6 +589,7 @@ static int writable(struct oofs *v, const struct oofs_tree *t)
 {
     if (!v->mounted)
         return OOFS_EBUSY;
+    oofs_forget(v);
     if (t->tree == OOFS_TREE_EXTENTS)
         v->xc.valid = 0;
     return v->mounted == 2 ? OOFS_OK : OOFS_EROFS;

@@ -475,6 +475,7 @@ int oofs_tx_begin(struct oofs *v)
     v->tx_undone = 0;
     if (v->tx_depth++)
         return OOFS_OK;
+    oofs_forget(v);
     v->tx_full = v->tx_freed = v->fresh = 0;
     v->tx_err = 0;
     if (v->mounted != 2 || !v->log_lim)
@@ -545,6 +546,7 @@ int oofs_tx_end(struct oofs *v, int err, int keep)
     if (v->mounted == 2)
         err = tx_close(v, err, keep);
     v->tx_depth = 0;
+    oofs_forget(v);
     return err;
 }
 

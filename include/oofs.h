@@ -57,6 +57,7 @@
 #define OOFS_LENGTH_MAX     0xFFFFFFFFUL    /* a stream's greatest length: 4 GiB - 1 (format.md, point 3) */
 #define OOFS_LOG_SLOTS      512     /* the intent log's sectors the library uses at most (format.md, point 46) */
 #define OOFS_LOG_INDEX      64      /* the bytes of the index of the log's homes: a bit for each home modulo 512 */
+#define OOFS_KEPT           4       /* the files read that the context remembers */
 
 /* A record's streams */
 #define OOFS_FORK_DATA      0       /* a file's data */
@@ -290,6 +291,21 @@ struct oofs {
     uint8_t  tx_undone;             /* the last transaction closed was undone */
     uint8_t  log_index[OOFS_LOG_INDEX];
     uint32_t log_map[OOFS_LOG_SLOTS];
+
+    /* What is remembered from one call to the next, so that a read of an open file, or a lookup in the folder last
+     * looked in, doesn't read and check the catalog again. One rule (oofs_forget, dev.c): it is remembered only
+     * between transactions, on a mounted volume. A transaction, which every change is, forgets it all as it begins and
+     * as it ends, however it ends; so do a mount and any write outside a transaction. */
+    uint8_t  remember;              /* 1 from a mount to its unmount */
+    uint8_t  kept_next;             /* the kept[] next given */
+    uint32_t held, held2;           /* the catalog's node that node, and node2, holds, checked; 0 none */
+    struct oofs_kept {              /* files read: each one's stream, from its record */
+        uint32_t id;                /* 0 none */
+        uint32_t length, modified, accessed;
+        uint32_t now;               /* the date the access date was last found good at */
+        struct oofs_extent e[3];
+        uint8_t  fork;
+    } kept[OOFS_KEPT];
 };
 
 /* Fill ctx's caller fields and zero the rest. nodes is OOFS_NODE_BUFS buffers of node_size bytes, one after
@@ -437,8 +453,9 @@ int oofs_readdir(struct oofs *v, uint32_t folder, const struct oofs_entry *after
 /* ---- Files (spec/format.md, "Extents and streams") ----
  *
  * A file is opened by its ID into a handle the caller owns; nothing is allocated and there is nothing to close.
- * Each call finds the record again by the ID, so handles never go stale: two handles to one file see each other's
- * changes, and a rename or a move between calls changes nothing for them. Offsets are the caller's, 32-bit: a
+ * Each call finds the record by the ID (or remembers it, if nothing on the volume has changed since), so handles
+ * never go stale: two handles to one file see each other's changes, and a rename or a move between calls changes
+ * nothing for them. Offsets are the caller's, 32-bit: a
  * stream is at most 4 GiB - 1 bytes, and a write or truncate past that is OOFS_EFBIG. A stream has no holes: a
  * write past the end, or a truncate that grows, fills the gap with zeros on the volume. */
 struct oofs_file {

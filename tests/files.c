@@ -1,7 +1,8 @@
 /* files.c: F3's unit tests: streams and files at their edges. The first extents in the record and the 4th going
  * to the overflow tree, a second overflow record, truncating to 0 and back, a full volume in the middle of a write
  * leaving a consistent file and OOFS_ENOSPC, a file of exactly 4 GiB - 1 (on a sparse device), the extents tree's
- * 8 extents as all it has, the access date's relatime rule, the attribute stream's storage (its items are F5's:
+ * 8 extents as all it has, the access date's relatime rule, what is
+ * remembered between calls (a change is seen by the next), the attribute stream's storage (its items are F5's:
  * tests/meta.c), delete with data, the
  * change counters, and fsck against damaged streams and overflow records, with what -y repairs. F4 adds oofs_set,
  * a record's metadata changed in place. */
@@ -36,7 +37,8 @@ static void report(void *user, int level, const char *fmt, uint32_t a, uint32_t 
     fputc('\n', stderr);
 }
 
-static void make_on(struct oofs *v, const struct oofs_dev *dev, uint32_t blocks, uint8_t bs, uint8_t ns)
+static void make_log(struct oofs *v, const struct oofs_dev *dev, uint32_t blocks, uint8_t bs, uint8_t ns,
+                     uint16_t log_nodes)
 {
     struct oofs_mkfs_opts o;
 
@@ -45,10 +47,16 @@ static void make_on(struct oofs *v, const struct oofs_dev *dev, uint32_t blocks,
     o.total_blocks = blocks;
     o.block_shift = bs;
     o.node_shift = ns;
+    o.log_nodes = log_nodes;
     o.name = (const uint8_t *)"Files";
     o.name_length = 5;
     if (oofs_mkfs(v, &o) || oofs_mount(v, 0))
         DIE();
+}
+
+static void make_on(struct oofs *v, const struct oofs_dev *dev, uint32_t blocks, uint8_t bs, uint8_t ns)
+{
+    make_log(v, dev, blocks, bs, ns, 0);
 }
 
 static void make(struct oofs_ramdev *r, struct oofs *v, uint32_t sectors, uint8_t bs, uint8_t ns)
@@ -570,6 +578,135 @@ static void test_atime(void)
     clk.tm.minute = 30;
 }
 
+/* ---- what is remembered between calls: a change, however made, is seen by the next read or lookup ---- */
+
+/* f's next read, of all of it, is n bytes of seed's pattern. */
+static void reads(struct oofs *v, struct oofs_file *f, uint32_t n, uint32_t seed)
+{
+    uint32_t got;
+
+    pattern(buf, n, seed);
+    CHECK_EQ(oofs_read(v, f, 0, back, 100000, &got), 0);
+    CHECK_EQ(got, n);
+    CHECK_EQ(f->length, n);
+    CHECK(!memcmp(back, buf, n));
+}
+
+static uint32_t put(struct oofs *v, struct oofs_file *f, uint32_t n, uint32_t seed)
+{
+    uint32_t done = 0;
+
+    pattern(buf, n, seed);
+    return oofs_write(v, f, 0, buf, n, &done) ? 0 : done;
+}
+
+static void test_remembered(void)
+{
+    struct oofs_ramdev r;
+    struct oofs v;
+    static struct oofs w;
+    static uint8_t wnodes[OOFS_NODE_BUFS * OOFS_NODE_MAX];
+    struct oofs_file a, b, c, many[7];
+    struct oofs_entry e;
+    uint32_t id, dir, got, i, n;
+    char name[8];
+
+    if (oofs_ramdev_init(&r, 16384))
+        DIE();
+    make_log(&v, &r.dev, 8192, 10, 11, 32);             /* (a log, which a group is undone by) */
+    dir = mkfile(&v, 1, "Dir", OOFS_KIND_FOLDER);
+    for (i = 0; i < 60; i++) {                          /* (a catalog with index nodes) */
+        snprintf(name, sizeof name, "x%lu", (unsigned long)i);
+        mkfile(&v, 1, name, OOFS_KIND_FILE);
+    }
+    CHECK(v.cat.depth >= 2);
+    id = mkfile(&v, dir, "A", OOFS_KIND_FILE);
+    CHECK_EQ(oofs_open(&v, id, &a), 0);
+    CHECK_EQ(oofs_open(&v, id, &b), 0);
+
+    /* one handle writes, over the old bytes and past them, between the other's reads */
+    CHECK_EQ(put(&v, &b, 700, 1), 700);
+    reads(&v, &a, 700, 1);
+    CHECK_EQ(put(&v, &b, 700, 2), 700);
+    reads(&v, &a, 700, 2);
+    reads(&v, &a, 700, 2);
+    CHECK_EQ(put(&v, &b, 5000, 3), 5000);
+    reads(&v, &a, 5000, 3);
+
+    /* it truncates, frees the blocks to another file, and grows again, into others */
+    CHECK_EQ(oofs_truncate(&v, &b, 0), 0);
+    reads(&v, &a, 0, 0);
+    CHECK_EQ(oofs_open(&v, mkfile(&v, dir, "C", OOFS_KIND_FILE), &c), 0);
+    CHECK_EQ(put(&v, &c, 9000, 4), 9000);
+    reads(&v, &a, 0, 0);
+    CHECK_EQ(put(&v, &b, 3000, 5), 3000);
+    reads(&v, &a, 3000, 5);
+    reads(&v, &c, 9000, 4);
+
+    /* a rename and a move */
+    CHECK_EQ(oofs_lookup(&v, dir, (const uint8_t *)"A", 1, &e), 0);
+    CHECK_EQ(oofs_rename(&v, dir, (const uint8_t *)"A", 1, 1, (const uint8_t *)"moved", 5), 0);
+    CHECK_EQ(oofs_lookup(&v, dir, (const uint8_t *)"A", 1, &e), OOFS_ENOENT);
+    CHECK_EQ(oofs_lookup(&v, 1, (const uint8_t *)"MOVED", 5, &e), 0);
+    reads(&v, &a, 3000, 5);
+
+    /* a group undone: what was read and looked up inside it is forgotten */
+    CHECK_EQ(oofs_begin(&v), 0);
+    CHECK_EQ(put(&v, &b, 12000, 6), 12000);
+    reads(&v, &a, 12000, 6);
+    CHECK_EQ(oofs_create(&v, dir, (const uint8_t *)"N", 1, OOFS_KIND_FILE, &e), 0);
+    CHECK_EQ(oofs_lookup(&v, dir, (const uint8_t *)"N", 1, &e), 0);
+    CHECK_EQ(oofs_end(&v, OOFS_EINVAL), OOFS_EINVAL);
+    CHECK_EQ(oofs_lookup(&v, dir, (const uint8_t *)"N", 1, &e), OOFS_ENOENT);
+    CHECK_EQ(oofs_read(&v, &a, 0, back, 100000, &got), 0);
+    CHECK_EQ(got, 3000);
+
+    /* attributes and a folder's listing */
+    CHECK_EQ(oofs_get(&v, id, &e), 0);
+    e.flags = OOFS_FL_HIDDEN;
+    CHECK_EQ(oofs_set(&v, id, OOFS_SET_FLAGS, &e), 0);
+    CHECK_EQ(oofs_get(&v, id, &e), 0);
+    CHECK_EQ(e.flags, OOFS_FL_HIDDEN);
+    CHECK_EQ(oofs_readdir(&v, dir, 0, &e), 0);
+    CHECK_EQ(oofs_remove(&v, dir, (const uint8_t *)"C", 1), 0);
+    CHECK_EQ(oofs_readdir(&v, dir, 0, &e), OOFS_ENOENT);
+    CHECK_EQ(oofs_read(&v, &c, 0, back, 100, &got), OOFS_ENOENT);
+
+    /* more files than are remembered, in turn */
+    for (n = 0; n < 3; n++)
+        for (i = 0; i < 7; i++) {
+            if (!n) {
+                snprintf(name, sizeof name, "m%lu", (unsigned long)i);
+                CHECK_EQ(oofs_open(&v, mkfile(&v, dir, name, OOFS_KIND_FILE), &many[i]), 0);
+                CHECK_EQ(put(&v, &many[i], 600 + i, 20 + i), 600 + i);
+            } else {
+                reads(&v, &many[i], 600 + i, 20 + i);
+            }
+        }
+
+    /* deleted between reads, and its blocks another's */
+    CHECK_EQ(put(&v, &b, 4000, 7), 4000);
+    reads(&v, &a, 4000, 7);
+    CHECK_EQ(oofs_remove(&v, 1, (const uint8_t *)"moved", 5), 0);
+    CHECK_EQ(oofs_read(&v, &a, 0, back, 100, &got), OOFS_ENOENT);
+
+    /* unmounted, changed by another, and mounted again */
+    reads(&v, &many[0], 600, 20);
+    CHECK_EQ(oofs_unmount(&v), 0);
+    CHECK_EQ(oofs_read(&v, &many[0], 0, back, 100, &got), OOFS_EBUSY);
+    oofs_init(&w, &r.dev, oofs_hostclock, &clk, wnodes, OOFS_NODE_MAX);
+    CHECK_EQ(oofs_mount(&w, 0), 0);
+    CHECK_EQ(put(&w, &many[0], 2000, 8), 2000);
+    CHECK_EQ(oofs_unmount(&w), 0);
+    CHECK_EQ(oofs_mount(&v, OOFS_MOUNT_RDONLY), 0);
+    reads(&v, &many[0], 2000, 8);
+    CHECK_EQ(oofs_unmount(&v), 0);
+    CHECK_EQ(oofs_mount(&v, 0), 0);
+    CHECK_EQ(fsck(&v), 0);
+    oofs_unmount(&v);
+    oofs_ramdev_free(&r);
+}
+
 /* ---- the attribute stream's storage ---- */
 
 static void test_attr(void)
@@ -844,6 +981,7 @@ int main(void)
     test_overflow();
     test_full();
     test_atime();
+    test_remembered();
     test_attr();
     test_set();
     test_fsck();
