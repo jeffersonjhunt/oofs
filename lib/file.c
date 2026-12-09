@@ -2,8 +2,9 @@
  * and free a removed record's streams.
  *
  * A handle is the caller's, and holds only the ID and the fork: each call finds the record again through its
- * thread (two catalog searches), takes the stream's length and first extents from it, and writes them back when
- * they change, in place (the record's length never changes). A stream has no holes in version 0: a write past the
+ * thread (two catalog searches; a read, only if it isn't among the files remembered: v->kept), takes the stream's
+ * length and first extents from it, and writes them back when they change, in place (the record's length never
+ * changes). A stream has no holes in version 0: a write past the
  * end, or a truncate that grows, writes zeros over the gap; the rest of a new last block past the length is
  * written as 0 too. Shrinking leaves the bytes past the new length as they were: they are undefined, and nothing
  * reads them (point 33). */
@@ -92,11 +93,22 @@ int oofs_file_store(struct oofs *v, const struct oofs_file *f, const struct oofs
     return OOFS_OK;
 }
 
-/* The access date, under the relatime rule (format.md, point 1): written only when it is older than the
- * modification date or more than a day old, and never on a noatime or read-only mount. */
+/* The relatime rule (format.md, point 1): an access date is written only when it is older than the modification date
+ * or more than a day old, and never on a noatime or read-only mount. */
+static int atime_old(uint32_t was, uint32_t modified, uint32_t now)
+{
+    uint32_t sn, sw;
+
+    if (was < modified)
+        return 1;
+    sn = oofs_date_secs(now);
+    sw = oofs_date_secs(was);
+    return sn > sw && sn - sw > DAY;
+}
+
 static int accessed(struct oofs *v, const struct oofs_file *f)
 {
-    uint32_t now, was, sn, sw;
+    uint32_t now;
     uint8_t *r, *d;
     int err;
 
@@ -108,10 +120,7 @@ static int accessed(struct oofs *v, const struct oofs_file *f)
     err = oofs_cat_find(v, f->id, &r, &d);
     if (err)
         return err;
-    was = oofs_get32le(d + R_ACCESSED);
-    sn = oofs_date_secs(now);
-    sw = oofs_date_secs(was);
-    if (was >= oofs_get32le(d + R_MODIFIED) && !(sn > sw && sn - sw > DAY))
+    if (!atime_old(oofs_get32le(d + R_ACCESSED), oofs_get32le(d + R_MODIFIED), now))
         return OOFS_OK;
     oofs_put32le(d + R_ACCESSED, now);
     return oofs_node_write(v, &v->cat, v->path[0].node, v->node);
@@ -125,6 +134,56 @@ static int accessed_tx(struct oofs *v, const struct oofs_file *f)
         return OOFS_OK;
     OOFS_TX(v, err, accessed(v, f), err == 0);
     return err;
+}
+
+/* f's entry in v->kept, or 0. */
+static struct oofs_kept *kept(struct oofs *v, const struct oofs_file *f)
+{
+    uint8_t i;
+
+    if (f->id != OOFS_ID_NONE && OOFS_REMEMBER(v))
+        for (i = 0; i < OOFS_KEPT; i++)
+            if (v->kept[i].id == f->id && v->kept[i].fork == f->fork)
+                return &v->kept[i];
+    return 0;
+}
+
+/* f, just loaded (its record in v->node, at v->path[0]), remembered in place of the oldest: its entry, or 0 if
+ * nothing may be. */
+static struct oofs_kept *keep(struct oofs *v, const struct oofs_file *f, const struct oofs_stream *s, uint32_t length)
+{
+    struct oofs_kept *k = &v->kept[v->kept_next];
+    const uint8_t *d;
+
+    if (!OOFS_REMEMBER(v))
+        return 0;
+    if (++v->kept_next == OOFS_KEPT)
+        v->kept_next = 0;
+    d = oofs_nd_rec(v->node, OOFS_NSIZE(v), v->path[0].idx);
+    d += oofs_key_size(&v->cat, d);
+    k->id = f->id;
+    k->fork = f->fork;
+    k->length = length;
+    k->modified = oofs_get32le(d + R_MODIFIED);
+    k->accessed = oofs_get32le(d + R_ACCESSED);
+    k->now = 0;
+    memset(k->e, 0, sizeof k->e);
+    memcpy(k->e, s->slot, s->nslots * sizeof k->e[0]);
+    return k;
+}
+
+/* 1 if k's file's access date is good now, by what is remembered of it. */
+static int kept_fresh(struct oofs *v, struct oofs_kept *k)
+{
+    uint32_t now;
+
+    if (v->mounted != 2 || (v->mflags & OOFS_MOUNT_NOATIME) || k->fork != OOFS_FORK_DATA)
+        return 1;
+    now = oofs_now(v);
+    if (now && now != k->now && atime_old(k->accessed, k->modified, now))
+        return 0;
+    k->now = now;
+    return 1;
 }
 
 static int writable(struct oofs *v)
@@ -156,15 +215,27 @@ int oofs_open(struct oofs *v, uint32_t id, struct oofs_file *f)
 int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint32_t len, uint32_t *got)
 {
     struct oofs_stream s;
+    struct oofs_kept *k;
     uint32_t length, n = 0;
     int err;
 
     *got = 0;
     if (!v->mounted)
         return OOFS_EBUSY;
-    err = oofs_file_load(v, f, &s, &length);
-    if (err)
-        return err;
+    k = kept(v, f);
+    if (k) {
+        length = k->length;
+        s.id = f->id;
+        s.fork = f->fork;
+        s.nslots = slots_of(f->fork);
+        s.slot = k->e;
+        s.blocks = oofs_len_blocks(v, length);
+    } else {
+        err = oofs_file_load(v, f, &s, &length);
+        if (err)
+            return err;
+        k = keep(v, f, &s, length);
+    }
     f->length = length;
     if (off < length)
         n = len < length - off ? len : length - off;
@@ -174,7 +245,7 @@ int oofs_read(struct oofs *v, struct oofs_file *f, uint32_t off, void *buf, uint
             return err;
     }
     *got = n;
-    return accessed_tx(v, f);
+    return k && kept_fresh(v, k) ? OOFS_OK : accessed_tx(v, f);
 }
 
 /* Zeros over the rest of the stream's last block, past length, when that block is new (index >= old blocks). */

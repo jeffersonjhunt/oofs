@@ -15,6 +15,17 @@ void oofs_init(struct oofs *v, const struct oofs_dev *dev, oofs_clock_fn clock, 
     memcpy(v->writer, "OOFL", 4);
 }
 
+/* Called as a transaction begins and as it ends (log.c), at a mount, and by any write outside a transaction. Within a
+ * transaction nothing is remembered, so a change needs to say nothing itself. */
+void oofs_forget(struct oofs *v)
+{
+    uint8_t i;
+
+    v->held = v->held2 = 0;
+    for (i = 0; i < OOFS_KEPT; i++)
+        v->kept[i].id = OOFS_ID_NONE;
+}
+
 /* A read finds the intent log's latest copy of a sector it holds (log.c). */
 int oofs_read_sectors(struct oofs *v, uint32_t lba, uint32_t count, void *buf)
 {
@@ -30,6 +41,8 @@ int oofs_write_sectors(struct oofs *v, uint32_t lba, uint32_t count, const void 
 {
     if (count == 0 || lba > v->dev->sectors || count > v->dev->sectors - lba)
         return OOFS_EIO;
+    if (!v->tx_depth)
+        oofs_forget(v);
     if (v->xsec_lba - lba < count)
         v->xsec_lba = 0;                /* the extents tree's sector in hand is written over */
     if (v->tx_depth && !v->direct && v->log_lim && v->mounted == 2)
@@ -56,6 +69,7 @@ int oofs_zero_sectors(struct oofs *v, uint32_t lba, uint32_t count)
 
     if (chunk == 0)
         return OOFS_EINVAL;
+    v->held = 0;
     memset(v->node, 0, v->node_size);
     while (count) {
         uint32_t n = count < chunk ? count : chunk;

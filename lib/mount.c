@@ -28,6 +28,8 @@ int oofs_mount(struct oofs *v, uint8_t flags)
 
     if (v->mounted)
         return OOFS_EBUSY;
+    v->remember = 0;
+    oofs_forget(v);
     err = oofs_hdr_read(v, OOFS_HDR_SECTOR, h);
     if (err)
         return err;
@@ -64,6 +66,7 @@ int oofs_mount(struct oofs *v, uint8_t flags)
     v->mflags = flags;
     if (flags & OOFS_MOUNT_RDONLY) {
         v->mounted = 1;
+        v->remember = 1;
         return OOFS_OK;
     }
     v->mounted = 2;
@@ -90,6 +93,7 @@ int oofs_mount(struct oofs *v, uint8_t flags)
         oofs_log_off(v);
         return err;
     }
+    v->remember = 1;
     return OOFS_OK;
 }
 
@@ -119,6 +123,7 @@ int oofs_unmount(struct oofs *v)
         return OOFS_EBUSY;
     if (v->mounted == 1) {
         v->mounted = 0;
+        v->remember = 0;
         oofs_log_off(v);
         return OOFS_OK;
     }
@@ -139,6 +144,7 @@ int oofs_unmount(struct oofs *v)
     if (err)
         return err;
     v->mounted = 0;
+    v->remember = 0;
     v->bm_lba = 0;
     oofs_log_off(v);
     return OOFS_OK;
