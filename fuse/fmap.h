@@ -7,7 +7,12 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
+#include <errno.h>
 #include "oofs.h"
+
+#ifndef EUCLEAN                 /* Linux's "structure needs cleaning"; macOS has none, so the nearest it has */
+#define EUCLEAN EIO
+#endif
 
 /* A Linux name (UTF-8, len bytes, no '/') as a volume name in out (OOFS_NAME_MAX bytes): its length, or a
  * negative errno: -ENAMETOOLONG over 255 UTF-8 bytes or 255 characters; -EILSEQ for bytes that aren't UTF-8, a

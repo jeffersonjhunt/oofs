@@ -1,5 +1,8 @@
 /* mkfs.oofs: make an OOFS volume (format version 1) in an image file or on a device. */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE        /* flock(): macOS hides it when only POSIX is asked for */
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
