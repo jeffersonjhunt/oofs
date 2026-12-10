@@ -408,3 +408,6 @@ operation; `-w` lists the writes; `-k N` keeps the reordered cut at write *N* as
 ## Licence
 
 MIT, as the other OO-1 and OO-2 repositories: [LICENSE](LICENSE).
+
+The One Off names and logos (OOFS, OODOS and the rest) are trademarks of One Off Endeavors, LLC, not under the
+licence: [TRADEMARKS.md](TRADEMARKS.md).
