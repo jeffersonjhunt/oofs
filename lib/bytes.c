@@ -25,6 +25,11 @@ void oofs_put32le(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
+/* The two CRCs, in C: the reference. A build that brings its own (OODOS 2.x's OOFS.BIN, which has them in 65C816
+ * assembly, oodos's oodos2/fs/crc.s) defines OOFS_CRC_EXTERN, and these, with their tables, are left out; that code
+ * gives the same values for every buffer, and is tested against this C. */
+#ifndef OOFS_CRC_EXTERN
+
 /* A nibble at a time: 64 bytes of table rather than 1 KiB. */
 static const uint32_t crc_nibble[16] = {
     0x00000000UL, 0x1DB71064UL, 0x3B6E20C8UL, 0x26D930ACUL, 0x76DC4190UL, 0x6B6B51F4UL, 0x4DB26158UL, 0x5005713CUL,
@@ -88,6 +93,8 @@ uint32_t oofs_crc32c(uint32_t crc, const uint8_t *p, uint32_t n)
         crc = (crc >> 8) ^ crcc_table[(crc ^ *p++) & 0xFF];
     return ~crc;
 }
+
+#endif /* OOFS_CRC_EXTERN */
 
 const char *oofs_strerror(int err)
 {

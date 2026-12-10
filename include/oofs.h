@@ -135,6 +135,7 @@ void     oofs_put32le(uint8_t *p, uint32_t v);
 uint32_t oofs_crc32(uint32_t crc, const uint8_t *p, uint32_t n);
 /* CRC-32C (Castagnoli), the intent log's, the same way. */
 uint32_t oofs_crc32c(uint32_t crc, const uint8_t *p, uint32_t n);
+/* (Both are lib/bytes.c's C unless the build defines OOFS_CRC_EXTERN and links its own, to the same values.) */
 
 /* ---- Dates: FAT's packed form, local time ---- */
 struct oofs_tm {
