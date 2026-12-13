@@ -1,7 +1,7 @@
 # OO-Single, the manifest and the bundle check
 
 ***Decided at F7*** ([format.md, points 54-63](format.md#open-in-version-0)), by the owner on 2026-12-04 as recommended. The design
-record is oodos's [hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/main/hw/future/fs.md), sections
+record is oodos's [hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/dd33f9813d166f236aaac80e2c6134e8dec27a6b/hw/future/fs.md), sections
 "Bundles", "The manifest" and "OO-Single: the transfer format"; this page gives their bytes and rules as F7 built
 them. The code is `lib/single.c` (the footer and the metadata), `lib/manifest.c` (the manifest's parser),
 `cmd/osg.c` (pack and unpack), `cmd/bundle.c` (the bundle check) and `cmd/oofs.c` (the command).

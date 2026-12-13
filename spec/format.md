@@ -2,7 +2,7 @@
 
 The byte-level layout of an OOFS volume: what `liboofs`, `mkfs.oofs` and `fsck.oofs` read and write. The design
 behind it, and why, is oodos's design record,
-[hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/main/hw/future/fs.md) (this spec follows it as of
+[hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/dd33f9813d166f236aaac80e2c6134e8dec27a6b/hw/future/fs.md) (this spec follows it as of
 oodos `fc61ea7`). OOFS takes its shape from HFS (a B-tree catalog, file IDs, threads, extents with an overflow
 tree) and is not compatible with it.
 
