@@ -13,7 +13,7 @@ Linux FUSE driver and the host tools first, then in the emulator, the storage ca
 format's byte-level spec, for OOFS volumes only. The CP/M driver and the sector cache are OODOS 2.x's, in oodos.
 
 **The design record** is oodos's
-[hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/main/hw/future/fs.md): why OOFS is as it is, what the
+[hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/dd33f9813d166f236aaac80e2c6134e8dec27a6b/hw/future/fs.md): why OOFS is as it is, what the
 owner has decided and what is proposed. The byte-level spec here follows it.
 
 ## What's here

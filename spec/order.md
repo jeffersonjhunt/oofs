@@ -2,7 +2,7 @@
 
 How a name becomes a catalog key, so that a plain byte compare of two keys puts a folder's entries in dictionary
 order and finds a name whatever its case. The rules here are the owner's decisions of 2026-12-03 in the design
-record ([oodos's hw/future/fs.md, "Names"](https://github.com/jeffersonjhunt/oodos/blob/main/hw/future/fs.md#names));
+record ([oodos's hw/future/fs.md, "Names"](https://github.com/jeffersonjhunt/oodos/blob/dd33f9813d166f236aaac80e2c6134e8dec27a6b/hw/future/fs.md#names));
 the choices this file adds (where a character with no obvious place goes, and the look-alikes refused) were
 decided by the owner on 2026-12-03 as recommended ([format.md, "Decided at F0", point 14](format.md#decided-at-f0)).
 
