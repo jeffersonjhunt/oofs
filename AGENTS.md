@@ -2,17 +2,23 @@
 
 The owner's rules for every One Off repository are in oo-2's AGENTS.md. This is how testing goes here.
 
-## Where work is tracked
+## How work is run
 
-- **Plans, designs, decisions and the backlog live in Gitea, not in this repository.** Each piece of work is an
-  issue in the repository whose code it changes, on the OOCS project board, with its scope, who it's assigned to,
-  what it waits on (its dependencies) and its milestone. A long design is a page in the oocs wiki, linked from its
-  issue. The owner's decisions are recorded in the issue, quoted, with the date. Finished plans are listed in the
-  wiki's archive index; git history keeps them.
+- This repository follows the rules across the OOCS repositories in the oocs repository's `AGENTS.md`, and the
+  **sdlc skill** (code-monkeys, 1.4.1 or later) with these settings:
+
+  <!-- sdlc:begin -->
+  tracker: gitea
+  release.model: train
+  roles.coordinator: claude-coord
+  roles.builder: claude-builder
+  <!-- sdlc:end -->
+
+- **Work is tracked on the OOCS project board in Gitea:** each piece of work is an issue in the repository whose
+  code it changes, a long design is a page in the oocs wiki, and the owner's decisions are quoted on the issue.
+  `main` is protected: the owner merges pull requests.
 - **This repository keeps what belongs with the code:** the code and its tests, the README and CHANGELOG, the
   guides and references, the specs and frozen interfaces, and this file.
-- **A branch names its issue** (`feat/123-short-name`), and its pull request says `Closes #123`. `main` is
-  protected: the owner merges pull requests, as merge commits, and is the only one who pushes to it.
 - New issues use the templates in `.gitea/ISSUE_TEMPLATE/`.
 
 ## Testing: in proportion to the change
