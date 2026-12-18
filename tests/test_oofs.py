@@ -174,8 +174,8 @@ def test_files(t):
     t.ok(img, "mkdir", "-p", "/Docs/a/b/c")
     t.ok(img, "cp", src, ":/Docs/")
     t.ok(img, "cp", big, ":/Docs/a/data.bin")
-    ls = t.ok(img, "ls", "-l", "/Docs")
-    check("TEXT -    ------         12" in ls and "hello.txt" in ls, "ls -l: a .txt arrives as TEXT (%s)" % ls)
+    ls = " ".join(t.ok(img, "ls", "-l", "/Docs").split())      # the fields, not the columns' padding
+    check("TEXT - ------ 12 " in ls and "hello.txt" in ls, "ls -l: a .txt arrives as TEXT (%s)" % ls)
     check(t.ok(img, "ls", "/Docs").split() == ["a/", "hello.txt"], "ls: the names in order, folders marked")
     check("BINA" in t.ok(img, "ls", "-l", "/Docs/a/data.bin"), "a .bin arrives as BINA")
     d = info(t, img, "/Docs/hello.txt")
@@ -379,7 +379,8 @@ def test_bundle(t):
     t.ok(img, "mkdir", "/Plain")
     r = t.oofs(img, "bundle", "-m", "/Plain")
     check(r.returncode == 1 and "CREATOR" in r.stderr, "bundle -m with no INFO: refused, nothing changed")
-    check("-    -    ------" in t.ok(img, "ls", "-l", "/Plain/.."), "bundle -m refused: the folder as it was")
+    check("- - ------" in " ".join(t.ok(img, "ls", "-l", "/Plain/..").split()),
+          "bundle -m refused: the folder as it was")
     r = t.oofs(img, "bundle", "-m", "-t", "mydc", "/Plain")
     check(r.returncode == 0, "bundle -m -t: a document bundle needs no INFO (%s)" % r.stdout)
     t.clean(img, "bundles")
