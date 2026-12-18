@@ -1,6 +1,6 @@
 # Working here
 
-The owner's rules for every One Off repository are in oo-2's AGENTS.md. This is how testing goes here.
+The rules across the OOCS repositories are in the oocs repository's AGENTS.md. This is how testing goes here.
 
 ## How work is run
 
