@@ -141,13 +141,6 @@ workloads)
     clean "$W/work.oofs" "git clone"
 
     mnt "$W/work.oofs"
-    make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins
-    (cd "$MNT/oofs" && build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null)
-    echo "   oofs built on the volume, and its unit tests passed there"
-    umnt "$W/work.oofs"
-    clean "$W/work.oofs" "building oofs"
-
-    mnt "$W/work.oofs"
     tar -xJf /opt/cc65.tar.xz -C "$MNT" --no-same-owner
     mkdir -p "$W/ref"
     rm -rf "$W/ref/cc65"
@@ -158,6 +151,9 @@ workloads)
     clean "$W/work.oofs" "untar"
 
     mnt "$W/work.oofs"
+    make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins
+    (cd "$MNT/oofs" && build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null)
+    echo "   oofs built on the volume, and its unit tests passed there"
     t1=$(date +%s)
     make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 || { tail -40 "$W/cc65-build.log"; exit 1; }
     "$MNT/cc65/bin/cc65" --version
@@ -165,7 +161,7 @@ workloads)
     "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
     echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
     umnt "$W/work.oofs"
-    clean "$W/work.oofs" "building cc65"
+    clean "$W/work.oofs" "building oofs and cc65"
     elapsed "$t0"
     ;;
 xattrs)

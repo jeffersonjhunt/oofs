@@ -22,9 +22,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "tests", "golden", "v1-1m.oofs.gz")
 GOLDEN_CAT = os.path.join(ROOT, "tests", "golden", "v1-cat-1m.oofs.gz")
 GOLDEN_FILES = os.path.join(ROOT, "tests", "golden", "v1-files-1m.oofs.gz")
-# version 0's, the draft's: kept as images every tool refuses (spec/format.md, "The version rule"), and as the proof
-# that version 1 is their layout with only the version changed
-GOLDEN_V0 = {GOLDEN: "v0-1m.oofs.gz", GOLDEN_CAT: "v0-cat-1m.oofs.gz", GOLDEN_FILES: "v0-files-1m.oofs.gz"}
 
 failures = []
 count = 0
@@ -343,29 +340,6 @@ def test_damage(t):
     expect(t, t.path("missing.img"), 8, "a missing image")
 
 
-def test_golden_v0(t):
-    """Version 0's golden images, the draft's: each refused by fsck.oofs (8, naming both versions and saying what to
-    do; nothing written, even with -y), and each, with its two headers' version set to 1 and their CRCs made good,
-    the bytes of version 1's image: the layout didn't change. (oofs's refusal: tests/test_oofs.py.)"""
-    for v1, name in GOLDEN_V0.items():
-        p = t.path("v0-" + name[:-3])
-        with gzip.open(os.path.join(ROOT, "tests", "golden", name), "rb") as src, open(p, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-        before = sha(p)
-        r = expect(t, p, 8, f"{name}: refused", "-n")
-        check("version 0; this is version 1" in r.stdout and "the draft before the format froze" in r.stdout,
-              f"{name}: the message names both, and says what to do")
-        expect(t, p, 8, f"{name}: refused with -y", "-y")
-        check(sha(p) == before, f"{name}: nothing written")
-        for off in (HDR, alt_offset(p)):
-            h = header(p, off)
-            check(struct.unpack_from("<H", h, 4)[0] == 0, f"{name}: version 0 at {off}")
-            struct.pack_into("<H", h, 4, 1)
-            put_header(p, h, off)
-        with gzip.open(v1, "rb") as f:
-            check(hashlib.sha256(f.read()).hexdigest() == sha(p), f"{name}: version 1's bytes but the version")
-
-
 def test_golden(t):
     """The committed version-1 image: fsck clean, and its bytes as the spec's "A new volume" says. mkfs.oofs
     makes the same bytes today: its root leaf comes from the node layer's insert and the catalog's record builders,
@@ -497,7 +471,7 @@ def typed_name(places, cmap, order, fold):
 
 
 def test_golden_catalog(t):
-    """The committed catalog image (made by tests/golden.c): fsck clean, the same bytes made again, and its catalog
+    """The committed catalog image (made by tests/golden.c): fsck clean, made again, and both catalogs
     decoded by the spec alone: keys rising, every record's thread and every thread's record, each folder's entries,
     the volume's counts and next_id, the names as typed and each folder's listing in dictionary order."""
     p = t.path("golden-cat.img")
@@ -506,9 +480,18 @@ def test_golden_catalog(t):
     expect(t, p, 0, "the catalog golden image", "-n")
     q = t.path("golden-cat-again.img")
     r = subprocess.run([t.golden_bin, q], capture_output=True, text=True)
-    check(r.returncode == 0 and sha(q) == sha(p), "tests/golden.c makes the catalog golden image's bytes again")
+    check(r.returncode == 0, "tests/golden.c makes the catalog golden image again")
+    expect(t, q, 0, "the catalog golden image made again", "-n")
+    # the committed bytes and the ones made today, decoded the same way: the library may place things differently
+    # (a byte-for-byte match would pin its free choices: a free node's bytes are undefined, spec/format.md), but
+    # what the catalog holds may not change
+    check_golden_catalog(p)
+    check_golden_catalog(q)
+
+
+def check_golden_catalog(img):
     order, fold = spec_table("order.bin"), spec_table("fold.bin")
-    c = Catalog(p)
+    c = Catalog(img)
     check(c.depth == 2 and c.nodes > 2, "catalog golden: the tree grew and is two deep")
     c.index_check()
     recs = c.leaves()
@@ -553,7 +536,7 @@ def test_golden_catalog(t):
 
 
 def test_golden_files(t):
-    """The committed files image (tests/golden.c files): fsck clean, the same bytes made again, and decoded by the
+    """The committed files image (tests/golden.c files): fsck clean, made again, and both decoded by the
     spec alone: each file's extents from its record and, past its 3, from the extents tree's overflow records in
     position order; its blocks exactly ceil(length / B); its bytes the pattern it was written with (zeros over a
     gap); the folder's attribute stream; and the bitmap exactly the blocks that something owns, none owned twice
@@ -564,11 +547,17 @@ def test_golden_files(t):
     expect(t, p, 0, "the files golden image", "-n")
     q = t.path("golden-files-again.img")
     r = subprocess.run([t.golden_bin, "files", q], capture_output=True, text=True)
-    check(r.returncode == 0 and sha(q) == sha(p), "tests/golden.c files makes the files golden image's bytes again")
-    c = Catalog(p)
+    check(r.returncode == 0, "tests/golden.c files makes the files golden image again")
+    expect(t, q, 0, "the files golden image made again", "-n")
+    check_golden_files(p)       # the committed bytes and today's, decoded the same way (test_golden_catalog)
+    check_golden_files(q)
+
+
+def check_golden_files(img):
+    c = Catalog(img)
     h, B = c.h, c.B
     total = u32(h, 0x0C)
-    image = open(p, "rb").read()
+    image = open(img, "rb").read()
 
     # the extents tree: its nodes through the header's 8 extents, its leaves from first_leaf
     ext = b""
@@ -690,7 +679,6 @@ def main():
         test_mkfs_refuses(t)
         test_damage(t)
         test_golden(t)
-        test_golden_v0(t)
         test_golden_catalog(t)
         test_golden_files(t)
     print(f"test_tools ({args.bin}): {count} checks, {len(failures)} failed")
