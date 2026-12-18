@@ -8,8 +8,8 @@ shape comes from HFS (a B-tree catalog, threads, extents with an overflow tree);
 block numbers, and not compatible with HFS.
 
 It is written once, in portable C, and that code is the format's reference: a library (`liboofs`) that runs in a
-Linux FUSE driver and the host tools first, then in the emulator, the storage card's firmware and OODOS 2.x on the
-65C816. This repository holds the library, the FUSE driver, the tools, their tests and golden images, and the
+Linux FUSE driver and the host tools, and in OODOS 2.x on the 65C816 (its `OOFS.BIN`, compiled by oocc); later in the
+emulator and the storage card's firmware. This repository holds the library, the FUSE driver, the tools, their tests and golden images, and the
 format's byte-level spec, for OOFS volumes only. The CP/M driver and the sector cache are OODOS 2.x's, in oodos.
 
 **The design record** is oodos's
@@ -34,7 +34,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`include/oofs_registry.h`](include/oofs_registry.h) | the registry's extension table, for types by extension (generated) |
 | [`include/oofs_registry_codes.h`](include/oofs_registry_codes.h) | the registered classes, types (with their classes) and creators, for `oofs bundle` (generated) |
 | [`include/oofs.h`](include/oofs.h) | `liboofs`'s interface: the error codes, the accessors, CRC-32, dates, names, the block device and clock callbacks, the context, the volume header, the bitmap, `oofs_mkfs`, mount and unmount, the catalog's calls, files, the attribute stream's items, types by extension, `oofs_check`, groups (`oofs_begin`, `oofs_end`) and the durability promise (at `oofs_sync`); OO-Single's footer and metadata, and the manifest's parser (F7) |
-| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and later on the 65C816 and the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`), the intent log (`log.c`), OO-Single's footer and metadata (`single.c`), the manifest's parser (`manifest.c`); `oofs_int.h` is the modules' shared internals, not an interface |
+| [`lib/`](lib/) | `liboofs`: one module a piece, the code that runs on Linux and in OODOS 2.x on the 65C816, and later on the RP2350: the node layer (`node.c`), the B-tree (`btree.c`), the catalog (`catalog.c`), streams (`stream.c`), files (`file.c`), the attribute stream's items (`attr.c`), types by extension (`types.c`), fsck's walk of the trees (`walk.c`) and of streams and the bitmap (`own.c`), the intent log (`log.c`), OO-Single's footer and metadata (`single.c`), the manifest's parser (`manifest.c`); `oofs_int.h` is the modules' shared internals, not an interface |
 | [`host/`](host/) | the Linux side of the callbacks: an image file or a whole device (pread, pwrite, fsync), a RAM device for tests, the host's clock. Not the library |
 | [`cmd/`](cmd/) | `mkfs.oofs`, `fsck.oofs` and `oofs` (`oofs.c`; with `vol.c`, paths and names on a volume; `osg.c`, pack and unpack; `bundle.c`, the bundle check; `tool.h` between them) |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
@@ -381,7 +381,8 @@ From the design, so that the code that runs on Linux is the code that runs on th
   write reads its sector first. A caller's cache keeps the trees' upper nodes, the record's leaf, the parent's leaf
   and the sector in part between calls, which turns a small write's six or so node reads into none; on Linux the
   page cache under the image file does that already.
-- **Code size is watched,** per module, once a 65C816 C compiler is chosen: the library has to fit beside OODOS.
+- **Code size is watched,** per module: OODOS 2.x's `OOFS.BIN` links the library, compiled by oocc, and it has to
+  fit beside OODOS.
 
 And for the books and the spec: our own words. OOFS is inspired by HFS; nothing here is copied from Apple's
 documentation or any other specification.
