@@ -37,6 +37,7 @@ static void usage(void)
             "  -y  repair what can safely be repaired: a header from the other, the counts, folders' entries,\n"
             "      overflow records no file owns, the bitmap's bits (on a volume otherwise sound)\n"
             "  -q  only errors and repairs\n"
+            "SOURCE_DATE_EPOCH, if set: the time repairs are stamped with, as seconds since 1970, UTC\n"
             "exit: 0 clean, 1 repaired, 4 errors left, 8 operational error, 16 usage\n");
     exit(FSCK_USAGE);
 }
@@ -46,6 +47,7 @@ int main(int argc, char **argv)
     static uint8_t node[OOFS_NODE_BUFS * OOFS_NODE_MAX];
     struct oofs v;
     struct oofs_filedev f;
+    struct oofs_hostclock clk = { 0 };
     struct oofs_check_result r;
     int opt, yes = 0, no = 0, err;
     uint32_t map_size;
@@ -62,6 +64,11 @@ int main(int argc, char **argv)
     if (optind != argc - 1 || (yes && no))
         usage();
     path = argv[optind];
+    if (oofs_hostclock_env(&clk)) {
+        fprintf(stderr, "fsck.oofs: bad SOURCE_DATE_EPOCH %s (seconds since 1970, UTC, 1980-2107)\n",
+                getenv("SOURCE_DATE_EPOCH"));
+        return FSCK_USAGE;
+    }
     if (oofs_filedev_open(&f, path, !yes) < 0) {
         fprintf(stderr, "fsck.oofs: %s: %s\n", path, strerror(errno));
         return FSCK_OPERATION;
@@ -71,7 +78,7 @@ int main(int argc, char **argv)
         oofs_filedev_close(&f);
         return FSCK_OPERATION;
     }
-    oofs_init(&v, &f.dev, oofs_hostclock, NULL, node, OOFS_NODE_MAX);
+    oofs_init(&v, &f.dev, oofs_hostclock, &clk, node, OOFS_NODE_MAX);
     /* the ownership map: a bit for each block the device could hold, so that fsck marks owners in one pass (at
      * most 64 MiB of it: a larger volume takes a pass for each 512 Mi blocks) */
     map_size = f.dev.sectors / 8 + OOFS_SECTOR;

@@ -29,7 +29,8 @@ struct oofs_ramdev {
 int  oofs_ramdev_init(struct oofs_ramdev *r, uint32_t sectors);   /* 0 or -1 */
 void oofs_ramdev_free(struct oofs_ramdev *r);
 
-/* The clock: the host's local time, or a fixed one when fixed is set (for reproducible images). */
+/* The clock: the host's local time, or a fixed one when fixed is set (for reproducible images: -T, or
+ * SOURCE_DATE_EPOCH). */
 struct oofs_hostclock {
     int fixed;
     struct oofs_tm tm;
@@ -37,5 +38,9 @@ struct oofs_hostclock {
 int oofs_hostclock(void *user, struct oofs_tm *tm);
 /* Parse "YYYY-MM-DDTHH:MM:SS" into c as a fixed time: 0 or -1. */
 int oofs_hostclock_parse(struct oofs_hostclock *c, const char *s);
+/* Unless c is fixed already (-T wins), and if SOURCE_DATE_EPOCH is set, fix c at that time, a decimal count of
+ * seconds since 1970, as UTC (the reproducible-builds convention). 0, or -1 if the value isn't one, or its date
+ * is outside 1980-2107: an error for the tool to report, never a fall back to the real time. */
+int oofs_hostclock_env(struct oofs_hostclock *c);
 
 #endif

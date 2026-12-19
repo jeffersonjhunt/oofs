@@ -53,6 +53,7 @@ static void usage(void)
             "  unpack host-file path        unpack one: into path if it is a folder, else as path\n"
             "  bundle [-m [-t TYPE]] path   check a bundle: its flag, type, creator and INFO manifest; -m makes the\n"
             "                               folder one first (BUNDLE, the type APPL or TYPE, INFO's creator)\n"
+            "SOURCE_DATE_EPOCH, if set: the time dates are stamped with, as seconds since 1970, UTC\n"
             "exit: 0 done, 1 failed, 2 usage, 4 bundle: problems found\n");
     exit(EX_USAGE);
 }
@@ -947,6 +948,11 @@ int main(int argc, char **argv)
     if (argc < 3 || argv[1][0] == '-')
         usage();
     image = argv[1];
+    if (oofs_hostclock_env(&clk)) {
+        fprintf(stderr, "oofs: bad SOURCE_DATE_EPOCH %s (seconds since 1970, UTC, 1980-2107)\n",
+                getenv("SOURCE_DATE_EPOCH"));
+        return EX_USAGE;
+    }
     for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++)
         if (!strcmp(argv[2], cmds[i].name)) {
             /* the command's own options: getopt sees the command as its argv[0] */

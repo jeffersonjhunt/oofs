@@ -80,8 +80,9 @@ build/rel/fsck.oofs -y work.oofs               # and repair what it may
 `mkfs.oofs` takes the size from the image (or `-s`, which creates or resizes an image file), chooses 1 KiB blocks
 under 64 MiB and 4 KiB from there (`-b` to choose), 4 KiB nodes (`-n`), a log of 32 nodes (16, or none, when that
 would take over an eighth of a small volume; `-l`), and a name (`-L`, UTF-8 in, Latin-1 on the volume). `-T` fixes
-the creation time, for reproducible images. A volume fills its image or device: until the partition map is settled
-`-s` isn't taken for a block device.
+the creation time, for reproducible images. With no `-T`, `SOURCE_DATE_EPOCH` (seconds since 1970, UTC), if set,
+fixes every tool's clock, `oofs-fuse`'s too; a value that isn't one is an error. A volume fills its image or
+device: until the partition map is settled `-s` isn't taken for a block device.
 
 `fsck.oofs` checks the whole volume (stage F3; [format.md](spec/format.md), point 35): both headers and their CRCs;
 both trees (the node map and its map nodes, every node's layout, the order of the keys, the links, every record
