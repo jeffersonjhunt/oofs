@@ -25,6 +25,7 @@ static void usage(void)
             "  -l lognodes  the intent log's size in nodes: 0 or 16 up (default 32, less on small volumes)\n"
             "  -L name      the volume name, 1-63 characters of Latin-1, given in UTF-8 (default OOFS)\n"
             "  -T time      the creation time, YYYY-MM-DDTHH:MM:SS (default now; for reproducible images)\n"
+            "               SOURCE_DATE_EPOCH, if set and no -T: the time, as seconds since 1970, UTC\n"
             "  -q           quiet\n");
     exit(2);
 }
@@ -152,6 +153,11 @@ int main(int argc, char **argv)
     if (optind != argc - 1)
         usage();
     path = argv[optind];
+    if (oofs_hostclock_env(&clk)) {
+        fprintf(stderr, "mkfs.oofs: bad SOURCE_DATE_EPOCH %s (seconds since 1970, UTC, 1980-2107)\n",
+                getenv("SOURCE_DATE_EPOCH"));
+        return 2;
+    }
 
     if (to_latin1(name, lname, OOFS_VOLNAME_MAX, &lname_len)
         || oofs_name_check(lname, (uint16_t)lname_len, OOFS_VOLNAME_MAX)) {

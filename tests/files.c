@@ -578,6 +578,39 @@ static void test_atime(void)
     clk.tm.minute = 30;
 }
 
+/* A clock behind a file's modification date (a machine whose clock was reset, a volume dated by another): the
+ * access date is written as the modification date, once, not again on every read. */
+static void test_atime_clock_behind(void)
+{
+    struct oofs_ramdev r;
+    struct oofs v;
+    struct oofs_entry e;
+    uint32_t id, writes;
+
+    make(&r, &v, 8192, 10, 12);
+    id = mkfile(&v, 1, "F", OOFS_KIND_FILE);            /* accessed: 2026-12-03 14:30 */
+    clk.tm.hour = 16;
+    CHECK_EQ(wr(&v, id, 0, buf, 10), 10);               /* modified: 16:30 */
+    CHECK_EQ(oofs_sync(&v), 0);
+    clk.tm.hour = 15;                                   /* the clock goes back an hour */
+    writes = r.writes;
+    CHECK_EQ(rd(&v, id, 0, back, 10), 10);
+    CHECK_EQ(oofs_sync(&v), 0);
+    CHECK(r.writes > writes);                           /* older than modified: written */
+    oofs_get(&v, id, &e);
+    CHECK_EQ(e.accessed, e.modified);                   /* as the modification date, not the clock's */
+    clk.tm.minute = 40;                                 /* the clock moves on, still behind */
+    writes = r.writes;
+    CHECK_EQ(rd(&v, id, 0, back, 10), 10);
+    CHECK_EQ(oofs_sync(&v), 0);
+    CHECK_EQ(r.writes, writes);                         /* nothing written again */
+    CHECK_EQ(fsck(&v), 0);
+    oofs_unmount(&v);
+    oofs_ramdev_free(&r);
+    clk.tm.hour = 14;
+    clk.tm.minute = 30;
+}
+
 /* ---- what is remembered between calls: a change, however made, is seen by the next read or lookup ---- */
 
 /* f's next read, of all of it, is n bytes of seed's pattern. */
@@ -981,6 +1014,7 @@ int main(void)
     test_overflow();
     test_full();
     test_atime();
+    test_atime_clock_behind();
     test_remembered();
     test_attr();
     test_set();

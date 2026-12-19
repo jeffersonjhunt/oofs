@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,9 +90,9 @@ class Tools:
         self.bin = bindir
         self.tmp = tmp
 
-    def run(self, *args, inp=None):
+    def run(self, *args, inp=None, env=None):
         return subprocess.run([os.path.join(self.bin, args[0]), *args[1:]], capture_output=True, text=True,
-                              input=inp)
+                              input=inp, env=env)
 
     def oofs(self, img, *args):
         return self.run("oofs", img, *args)
@@ -386,6 +387,28 @@ def test_bundle(t):
     t.clean(img, "bundles")
 
 
+def test_source_date_epoch(t):
+    """SOURCE_DATE_EPOCH fixes the clock: the same copy made twice, seconds apart, gives the same bytes."""
+    env = dict(os.environ, SOURCE_DATE_EPOCH="1796385600")    # 2026-12-04 12:00:00 UTC
+    src = t.path("same.txt")
+    with open(src, "wb") as f:
+        f.write(b"the same file\n")
+    images = []
+    for n in range(2):
+        if n:
+            time.sleep(3)                   # past the volume's two-second step
+        p = t.path("sde%d.oofs" % n)
+        r = t.run("mkfs.oofs", "-q", "-s", "1M", "-L", "Test", p, env=env)
+        check(r.returncode == 0, "mkfs.oofs with SOURCE_DATE_EPOCH (%s)" % r.stderr.strip())
+        r = t.run("oofs", p, "cp", src, ":/same.txt", env=env)
+        check(r.returncode == 0, "oofs cp with SOURCE_DATE_EPOCH (%s)" % r.stderr.strip())
+        with open(p, "rb") as f:
+            images.append(f.read())
+    check(images[0] == images[1], "SOURCE_DATE_EPOCH: two volumes made seconds apart are byte-identical")
+    r = t.run("oofs", p, "ls", env=dict(env, SOURCE_DATE_EPOCH="12x"))
+    check(r.returncode == 2 and "SOURCE_DATE_EPOCH" in r.stderr, "a bad SOURCE_DATE_EPOCH: an error, named")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True, help="the build directory holding oofs, mkfs.oofs and fsck.oofs")
@@ -396,6 +419,7 @@ def main():
         test_files(t)
         test_single_from_spec(t)
         test_bundle(t)
+        test_source_date_epoch(t)
     print(f"test_oofs ({args.bin}): {count} checks, {len(failures)} failed")
     return 1 if failures else 0
 

@@ -94,7 +94,8 @@ int oofs_file_store(struct oofs *v, const struct oofs_file *f, const struct oofs
 }
 
 /* The relatime rule (format.md, point 1): an access date is written only when it is older than the modification date
- * or more than a day old, and never on a noatime or read-only mount. */
+ * or more than a day old, and never on a noatime or read-only mount. It is written as the later of now and the
+ * modification date, so that a clock behind a file's dates doesn't make every read a write. */
 static int atime_old(uint32_t was, uint32_t modified, uint32_t now)
 {
     uint32_t sn, sw;
@@ -108,7 +109,7 @@ static int atime_old(uint32_t was, uint32_t modified, uint32_t now)
 
 static int accessed(struct oofs *v, const struct oofs_file *f)
 {
-    uint32_t now;
+    uint32_t now, modified;
     uint8_t *r, *d;
     int err;
 
@@ -120,9 +121,10 @@ static int accessed(struct oofs *v, const struct oofs_file *f)
     err = oofs_cat_find(v, f->id, &r, &d);
     if (err)
         return err;
-    if (!atime_old(oofs_get32le(d + R_ACCESSED), oofs_get32le(d + R_MODIFIED), now))
+    modified = oofs_get32le(d + R_MODIFIED);
+    if (!atime_old(oofs_get32le(d + R_ACCESSED), modified, now))
         return OOFS_OK;
-    oofs_put32le(d + R_ACCESSED, now);
+    oofs_put32le(d + R_ACCESSED, now < modified ? modified : now);  /* a clock behind it: no write on every read */
     return oofs_node_write(v, &v->cat, v->path[0].node, v->node);
 }
 

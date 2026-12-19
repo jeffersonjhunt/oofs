@@ -306,9 +306,12 @@ static void op_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi
     fuse_reply_attr(req, &st, TIMEOUT);
 }
 
+/* A time set: ts, or now (UTIME_NOW) by the volume's clock, as the library's own dates are. */
 static uint32_t date_of(const struct timespec *ts, int now)
 {
-    return fmap_date(now ? time(NULL) : ts->tv_sec);
+    uint32_t d = now ? oofs_now(&fs.v) : 0;
+
+    return d ? d : fmap_date(now ? time(NULL) : ts->tv_sec);
 }
 
 static void op_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to_set, struct fuse_file_info *fi)
@@ -1227,6 +1230,7 @@ static void usage(void)
            "  -o noatime      never write a file's access date\n"
            "  -o ro           read-only\n"
            "\n"
+           "SOURCE_DATE_EPOCH, if set: the clock, fixed, as seconds since 1970, UTC.\n"
            "Unmount with fusermount3 -u mountpoint. The image is locked while mounted.\n");
 }
 
@@ -1298,6 +1302,11 @@ int main(int argc, char **argv)
     if (!fs.nodes || !fs.rbuf || !fs.xbuf)
         return 8;
     fs.clk.fixed = 0;
+    if (oofs_hostclock_env(&fs.clk)) {
+        fprintf(stderr, "oofs-fuse: bad SOURCE_DATE_EPOCH %s (seconds since 1970, UTC, 1980-2107)\n",
+                getenv("SOURCE_DATE_EPOCH"));
+        return 8;
+    }
     oofs_init(&fs.v, &fs.dev.dev, oofs_hostclock, &fs.clk, fs.nodes, OOFS_NODE_MAX);
     memcpy(fs.v.writer, "OOFL", 4);
     err = oofs_mount(&fs.v, (uint8_t)((fs.ro ? OOFS_MOUNT_RDONLY : 0) | (fs.noatime ? OOFS_MOUNT_NOATIME : 0)));
