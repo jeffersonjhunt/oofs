@@ -404,7 +404,8 @@ An odd second is rounded down.
 
 **The access date** is written only when it is older than the modification date or more
 than a day old (Linux's `relatime`), so that reading a folder's files doesn't write the catalog for each; a
-`noatime` mount never writes it ([point 1](#decided-at-f0)).
+`noatime` mount never writes it ([point 1](#decided-at-f0)). It is written as the later of the time and the
+modification date, so that a clock behind a file's dates doesn't make every read a write.
 
 **The backup date** has no field in the record: ***proposed at F5*** ([point 41](#open-in-version-0)), it is the
 attribute stream's item `BKUP`, 4 bytes, a date, on the files a backup tool has dated.
@@ -632,8 +633,9 @@ The points this spec raised, each decided by the owner on 2026-12-03 as recommen
 above states each as a rule.
 
 1. **Access dates.** `accessed` is kept and written only when it is older than `modified` or more than a day old
-   (Linux's `relatime`), with a `noatime` mount option. It costs a catalog write at most once a day a file, and
-   `find -atime` and the GUI's "last opened" keep something to show.
+   (Linux's `relatime`), with a `noatime` mount option, and as the later of the time and `modified`, so that a
+   clock behind a file's dates can't make every read a write. It costs a catalog write at most once a day a
+   file, and `find -atime` and the GUI's "last opened" keep something to show.
 2. **The names `.` and `..`** are refused (`EINVAL` to Linux, which never asks for them anyway): every path parser
    on OODOS and Linux gives them their meaning first, so a file with either name could never be opened by path.
 3. **4 GiB files.** A stream's length is a `u32`, so a file is at most 2^32 − 1 bytes, and the FUSE driver
