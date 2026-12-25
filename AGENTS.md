@@ -5,14 +5,21 @@ The rules across the OOCS repositories are in the oocs repository's AGENTS.md. T
 ## How work is run
 
 - This repository follows the rules across the OOCS repositories in the oocs repository's `AGENTS.md`, and the
-  **sdlc skill** (code-monkeys, 1.4.1 or later) with these settings:
+  **sdlc skill** (code-monkeys, 1.6.0 or later) with these settings:
 
   <!-- sdlc:begin -->
   tracker: gitea
   release.model: train
   roles.coordinator: claude-coord
   roles.builder: claude-builder
+  skill.min_version: 1.6.0
+  setup.roles: coordinated
+  setup.hub: oocs
+  setup.model: none
   <!-- sdlc:end -->
+
+  `setup.hub: oocs`: what OOCS is, how its work reaches the owner and what it uses of the machine are in the
+  oocs repository's `AGENTS.md`, and are not repeated here.
 
 - **Work is tracked on the OOCS project board in Gitea:** each piece of work is an issue in the repository whose
   code it changes, a long design is a page in the oocs wiki, and the owner's decisions are quoted on the issue.
@@ -26,7 +33,8 @@ The rules across the OOCS repositories are in the oocs repository's AGENTS.md. T
 The owner's rule: the testing effort is what limits how fast work moves, so size it to what the change can break.
 
 - **While building:** the one test binary or script the change touches (`build/rel/btree`, `tests/test_tools.py`, ...).
-- **A branch, once, at its end:** `tools/check.sh`, which is quick. Add `tools/fuse-check.sh` only if `fuse/` changed, or
+- **A branch, once, at its end, the gate:** `tools/check.sh`, which is quick: 34 seconds when measured on
+  2026-12-25 (reported, not pinned; `--long` and `tools/fuse-check.sh` have not been measured). Add `tools/fuse-check.sh` only if `fuse/` changed, or
   what it calls in the library did.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
   `tools/fuse-check.sh`.
