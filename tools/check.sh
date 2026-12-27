@@ -55,7 +55,7 @@ python3 -I tools/check_registry.py
 python3 -I tools/gen_crc32c.py --check
 
 step "the gate's workflow and builder image (the files, and the workflow's steps run against stand-ins: no host, no Docker)"
-python3 -I tests/test_gate.py
+python3 -I tests/test_gate.py --strict
 
 step "library object sizes (-Os, host gcc: a trend, not the 65C816's figure)"
 size $(ls build/rel/lib/*.o | sort)

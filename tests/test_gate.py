@@ -2,28 +2,36 @@
 """The gate on the fleet's Actions runner: .gitea/workflows/gate.yaml and tools/builder/Dockerfile.
 
 Nothing here reaches a host, a Docker daemon, a registry or the forge. The workflow is read as text, and its steps
-are run as the runner runs them (a POSIX sh, and bash), against temporary folders: a real lock, a real git
-repository, a `docker` that only writes down what it was asked, and a local stand-in for the forge's API.
+are run as the runner runs them (a POSIX sh, and bash), against temporary folders: a real lock, a `docker` that
+only writes down what it was asked, and a local stand-in for the forge's API.
 
 What is held:
-- the workflow starts on request only, has its two inputs and no `uses:`, and names nothing private;
-- the steps taken from the forge repository's proven workflow are that text, byte for byte;
-- the mark on the commit: only for the default command that ran to its end;
-- the image's tag is made from the Dockerfile's content and changes when it does; the image is built only when
-  the registry has none, under the host's gate lock, and no login is left behind, also when a step fails;
-- the gate job's checkout is exactly the dispatched commit, with nothing left of an earlier run's build.
+- the workflow starts on request only, has its two inputs and no `uses:`; every job and step has exactly the keys
+  written here; every secret is where it is expected and nowhere else; no script has an expression in its text;
+- nothing private is named: in the workflow, the Dockerfile, the runbook, and what AGENTS.md and README.md say of
+  the gate;
+- the steps copied from the forge repository's workflow are equal to that text at one commit, byte for byte;
+- the mark on the commit: only for the default command that ran to its end, and never from an earlier run's result;
+- the image's tag is the Dockerfile's SHA-256 and changes when the file does; the image is built only when the
+  registry has none, under the host's gate lock, and no login is left behind: when a step fails, and when it is
+  signalled;
+- the Dockerfile: one base by digest, nothing copied or mounted in, every package from one moment of the archive.
 
-    python3 -I tests/test_gate.py
+    python3 -I tests/test_gate.py             on a developer's machine: a part whose tool is missing is skipped, and named
+    python3 -I tests/test_gate.py --strict    in tools/check.sh: a missing tool is a failure
 
-Standard library only. It needs sh, bash, git and a flock (util-linux's); the parts that need one that is missing
-are skipped and named.
+Standard library only. The steps need sh, bash, git, sha256sum and a flock (util-linux's). The gate's environments
+have them all, so there a missing one fails the gate (--strict); elsewhere it only skips what needs it.
 """
 
+import argparse
 import hashlib
 import http.server
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,13 +42,23 @@ WF_PATH = os.path.join(ROOT, ".gitea", "workflows", "gate.yaml")
 DOCKERFILE = os.path.join(ROOT, "tools", "builder", "Dockerfile")
 RUNBOOK = os.path.join(ROOT, "tools", "builder", "README.md")
 SOCKET = "/var/run/docker.sock"
+AGENTS = os.path.join(ROOT, "AGENTS.md")
+README = os.path.join(ROOT, "README.md")
 # the two ways a runner starts a `run:` step
 SHELLS = {"sh": ["sh", "-e", "-c"], "bash": ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c"]}
 
-# The proven steps' scripts, as SHA-256 of each `run:` text in the forge repository's .gitea/workflows/gate.yaml
-# (its commit cf02376, the one that ran on a build host on 2026-12-27). That repository's own tests run these
-# scripts against a held lock, a later waiter and the wait's limit; here they only have to be the same text. A
-# change to one of them is made there first, proven there, and then copied here with its new value.
+# The copied steps' scripts, as SHA-256 of each `run:` text in the forge repository's .gitea/workflows/gate.yaml as
+# last changed in its commit cf02376. What this holds: these steps here are equal to that file at that one commit,
+# so an edit to one of them here is caught. What it does not do: follow the forge. When the forge's workflow
+# changes, nothing here notices; this copy is then brought level by a pull request here that changes the texts and
+# these values together (the runbook, "The copied steps").
+#
+# What that text has done on a build host (2026-12-27, the forge's runs 6 to 9, recorded on forge issue 14): the
+# checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in its turn; the
+# holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with exit 1; a
+# cancel while the command ran, which left nothing behind; the last step's `NO mark` paths. Never yet run on a
+# host: posting a mark. That repository's tests run these scripts against a held lock, a later waiter and the
+# wait's limit; here they only have to be the same text.
 PROVEN = {
     "checkout": "7a52f1024e922fb2d3392ff5f91946048765d62cc41588cd1217a02f9913cc99",
     "gate": "2aaea2cbf351f541678d7e2adb548c402dfe18b9a666b4ed6818ccc7e0f2c701",
@@ -50,6 +68,7 @@ PROVEN = {
 failures = []
 skipped = []
 count = 0
+strict = False
 
 
 def check(cond, what):
@@ -170,10 +189,18 @@ DEFAULT_CMD = WF["on"]["workflow_dispatch"]["inputs"]["command"]["default"]
 
 # ---- nothing private ----
 
-# Dotted words the workflow says outside its expressions and outside the proven steps: files and settings, no host.
-# A new dotted word fails this test until someone has looked at it and put it here.
-SAYABLE = {"gate.sh", "check.sh", "gate.yaml", "agents.md", "readme.md", "docker.sock", "index.lock", "shallow.lock",
-           "http.extraheader", "advice.detachedhead", "steps.tag.outputs.build", "ca-certificates.crt"}
+# Dotted words these files say that are no host: files, settings, expressions. A new dotted word fails this test
+# until someone has looked at it and put it here. A word with no letter in it (a version) is not looked at.
+SAYABLE = {
+    # files and folders
+    "gate.sh", "check.sh", "fuse-check.sh", "gate.yaml", "agents.md", "readme.md", "docker.sock", "forge.py",
+    "ca-certificates.crt", "config.json", "gate.lock", "gate.result", "log.c", "sources.list", "sources.list.d",
+    # git's and the workflow's own names
+    "http.extraheader", "advice.detachedhead", "steps.tag.outputs.build", "steps.tag.outputs.tag",
+    "needs.image.outputs.tag", "container.image", "container.credentials", "job.status",
+    # the one public site: Debian's snapshot archive
+    "snapshot.debian.org",
+}
 
 
 def private(text, dotted=True, urls=()):
@@ -192,58 +219,119 @@ def private(text, dotted=True, urls=()):
     found += [f"a home path: {m}" for m in re.findall(r"/(?:home|users)/[a-z0-9_.-]+", low)]
     if dotted:
         found += [f"a host with a domain? {m}" for m in
-                  re.findall(r"(?<![\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)+(?![\w-]|\.\w)", low) if m not in SAYABLE]
+                  re.findall(r"(?<![\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)+(?![\w-]|\.\w)", low)
+                  if m not in SAYABLE and re.search("[a-z]", m)]
     return found
+
+
+def said_of_the_gate():
+    """What AGENTS.md and README.md say of the gate on the runner: the parts this test reads. Missing, a failure."""
+    out = {}
+    m = re.search(r"^- \*\*The gate is .*?(?=^- \*\*|^## )", read(AGENTS), re.M | re.S)
+    out["AGENTS.md, the gate"] = m.group(0) if m else None
+    readme = read(README)
+    m = re.search(r"^\*\*The gate, at a branch's end.*?(?=^\s*$)", readme, re.M | re.S)
+    out["README.md, the gate"] = m.group(0) if m else None
+    rows = [ln for ln in readme.split("\n") if ln.startswith("| [`tools/builder/`]")]
+    out["README.md, the table's row"] = rows[0] if len(rows) == 1 else None
+    return out
+
+
+COPIED = (("image", "checkout"), ("image", "build"), ("gate", "checkout"), ("gate", "gate"), ("gate", "commit status"))
 
 
 def test_nothing_private():
     mine = WF_TEXT
-    for step in (IMAGE["checkout"], IMAGE["build"], GATE["gate"], GATE["commit status"]):
-        mine = mine.replace("\n".join("          " + ln if ln else "" for ln in step["run"].split("\n")), "")
-    check(len(mine) < len(WF_TEXT) - 6000, "the proven steps' text was not found in the file as the reader gave it")
+    for job, name in COPIED:
+        run = {"image": IMAGE, "gate": GATE}[job][name]["run"]
+        mine = mine.replace("\n".join("          " + ln if ln else "" for ln in run.split("\n")), "")
+    check(len(mine) < len(WF_TEXT) - 6000, "the copied steps' text was not found in the file as the reader gave it")
     check(not private(mine), f"the workflow names something private: {private(mine)}")
     check(not private(WF_TEXT, dotted=False), f"the workflow names something private: {private(WF_TEXT, dotted=False)}")
     # the same check, with one made-up thing of each kind planted
     for planted in ("buildhost.example", "10.1.2.3", "registry.example:8443/ci/x", "reg:5000/x", "/home/someone/x",
                     "/Users/someone/x", "x://y"):
         check(private(mine + f"\n# see {planted} for it\n"), f"the check for private names misses {planted}")
-    check(not private("at 12:00:00 UTC run tools/check.sh; see gate.yaml and ${{ vars.CI_REGISTRY }}/ci/x:${{ a.b }}"),
-          "the check for private names takes a time, a file or an expression for one")
-    # the image's file and the runbook: no address, no port, no home path; the one URL is Debian's public archive
-    check(not private(read(DOCKERFILE), dotted=False, urls=("http://snapshot.debian.org/",)),
-          f"the Dockerfile names something private: {private(read(DOCKERFILE), dotted=False)}")
-    check(not private(read(RUNBOOK), dotted=False), f"the runbook names something private: {private(read(RUNBOOK), dotted=False)}")
+    check(not private("at 12:00:00 UTC run tools/check.sh 1.8.0; see gate.yaml and ${{ vars.CI_REGISTRY }}/ci/x:${{ a.b }}"),
+          "the check for private names takes a time, a version, a file or an expression for one")
+    # the image's file, the runbook, and what the two documents say of the gate: the same, host names included
+    docs = {"the Dockerfile": read(DOCKERFILE), "the runbook": read(RUNBOOK), **said_of_the_gate()}
+    for name, text in docs.items():
+        check(text is not None, f"{name}: not found, so it was not read")
+        found = private(text or "", urls=("http://snapshot.debian.org/",) if name == "the Dockerfile" else ())
+        check(not found, f"{name} names something private: {found}")
 
 
 # ---- the workflow's shape ----
 
+def leaves(node, path=""):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from leaves(v, f"{path}/{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            name = v["name"] if isinstance(v, dict) and "name" in v else str(i)
+            yield from leaves(v, f"{path}/{name}")
+    else:
+        yield path, node
+
+
+# every place a secret may be: the two logins the runner pulls with, the push login in the image job's two steps,
+# the job's token in the checkouts and the mark's step. Anywhere else (the workflow's or a job's `env`, the gate
+# command's environment, a script's text) is a failure.
+PULL = {"username": "${{ secrets.CI_PULL_USER }}", "password": "${{ secrets.CI_PULL_TOKEN }}"}
+SECRETS = {
+    "/jobs/image/container/credentials/username": PULL["username"],
+    "/jobs/image/container/credentials/password": PULL["password"],
+    "/jobs/gate/container/credentials/username": PULL["username"],
+    "/jobs/gate/container/credentials/password": PULL["password"],
+    "/jobs/image/steps/checkout/env/TOKEN": "${{ secrets.GITEA_TOKEN }}",
+    "/jobs/image/steps/tag/env/PUSH_USER": "${{ secrets.CI_PUSH_USER }}",
+    "/jobs/image/steps/tag/env/PUSH_TOKEN": "${{ secrets.CI_PUSH_TOKEN }}",
+    "/jobs/image/steps/build/env/PUSH_USER": "${{ secrets.CI_PUSH_USER }}",
+    "/jobs/image/steps/build/env/PUSH_TOKEN": "${{ secrets.CI_PUSH_TOKEN }}",
+    "/jobs/gate/steps/checkout/env/TOKEN": "${{ secrets.GITEA_TOKEN }}",
+    "/jobs/gate/steps/commit status/env/TOKEN": "${{ secrets.GITEA_TOKEN }}",
+}
+# every key of every job and step: one more (an `if:` on the gate job, an `env:` on a job, `options:` on a
+# container, `shell:` or `continue-on-error:` on a step) is a failure until it is written here
+JOB_KEYS = {"image": {"runs-on", "timeout-minutes", "container", "outputs", "steps"},
+            "gate": {"needs", "runs-on", "timeout-minutes", "container", "steps"}}
+STEP_KEYS = {"image": {"checkout": {"name", "env", "run"}, "tag": {"name", "id", "env", "run"},
+                       "build": {"name", "if", "env", "run"}},
+             "gate": {"no earlier result": {"name", "run"}, "checkout": {"name", "env", "run"},
+                      "gate": {"name", "env", "run"}, "commit status": {"name", "if", "env", "run"}}}
+
+
 def test_shape():
+    check(set(WF) == {"name", "on", "concurrency", "env", "jobs"}, f"the workflow's keys: {set(WF)}")
     check(set(WF["on"]) == {"workflow_dispatch"}, "the gate starts on request only")
     inputs = WF["on"]["workflow_dispatch"]["inputs"]
     check(set(inputs) == {"command", "runner"}, "the two inputs")
     check(DEFAULT_CMD == "tools/check.sh" and WF["env"]["GATE_DEFAULT_CMD"] == DEFAULT_CMD,
           "the mark is for the default command only: the input's default and GATE_DEFAULT_CMD are one text")
+    check(WF["env"] == {"SOURCE_DATE_EPOCH": "1796385600", "GATE_DEFAULT_CMD": DEFAULT_CMD},
+          f"the workflow's env is the fleet's fixed test time and the default command, nothing else: {WF['env']}")
     check(inputs["runner"]["default"] == "build", "the runner input's default")
-    check(WF["concurrency"]["group"] == "gate-${{ gitea.ref }}", "one gate at a time for a ref")
-    check(WF["env"]["SOURCE_DATE_EPOCH"] == "1796385600", "the fleet's fixed test time, as gate.sh sets it")
+    check(WF["concurrency"] == {"group": "gate-${{ gitea.ref }}"}, "one gate at a time for a ref")
     check("uses" not in set(walk(WF)), "no `uses:`: no action is fetched from anywhere")
     check(list(JOBS) == ["image", "gate"] and JOBS["gate"]["needs"] == "image", "two jobs, the gate after the image")
     check(all(j["runs-on"] == "${{ inputs.runner }}" for j in JOBS.values()), "both jobs run where the input says")
+    for job, steps in (("image", IMAGE), ("gate", GATE)):
+        check(set(JOBS[job]) == JOB_KEYS[job], f"job {job}: its keys are {sorted(JOBS[job])}")
+        check(list(steps) == list(STEP_KEYS[job]) and len(JOBS[job]["steps"]) == len(steps), f"job {job}: its steps are {list(steps)}")
+        for name, step in steps.items():
+            check(set(step) == STEP_KEYS[job].get(name), f"job {job}, step {name}: its keys are {sorted(step)}")
 
     img, gate = JOBS["image"]["container"], JOBS["gate"]["container"]
-    check(img["image"] == "${{ vars.CI_TOOLS_IMAGE }}", "the image job runs in the tools image, from a variable")
-    check(gate["image"] == "${{ vars.CI_REGISTRY }}/ci/oofs-builder:${{ needs.image.outputs.tag }}",
-          "the gate job runs in the builder image of the tag the image job made")
+    check(img == {"image": "${{ vars.CI_TOOLS_IMAGE }}", "credentials": PULL, "volumes": [f"{SOCKET}:{SOCKET}"]},
+          "the image job: the tools image from a variable, the pull login, the host's Docker socket and nothing else")
+    check(gate == {"image": "${{ vars.CI_REGISTRY }}/ci/oofs-builder:${{ needs.image.outputs.tag }}", "credentials": PULL},
+          "the gate job: the builder image of the tag the image job made, the pull login; no volume, no socket, no options")
+    check(WF_TEXT.count(SOCKET + ":") == 1, "the Docker socket is asked for once")
     check(JOBS["image"]["outputs"] == {"tag": "${{ steps.tag.outputs.tag }}"} and IMAGE["tag"]["id"] == "tag",
           "the tag is the image job's output")
-    pull = {"username": "${{ secrets.CI_PULL_USER }}", "password": "${{ secrets.CI_PULL_TOKEN }}"}
-    check(img["credentials"] == pull and gate["credentials"] == pull, "both jobs' images are pulled with the pull login")
-    check(img["volumes"] == [f"{SOCKET}:{SOCKET}"], "the image job asks for the host's Docker socket, and nothing else")
-    check(gate["volumes"] == ["gate-oofs:/cache"] and WF_TEXT.count(SOCKET + ":") == 1,
-          "the gate job has its cache volume and no Docker socket")
-    check(set(img) == set(gate) == {"image", "credentials", "volumes"}, "no options: nothing privileged is asked for")
 
-    check(list(IMAGE) == ["checkout", "tag", "build"] and list(GATE) == ["checkout", "gate", "commit status"], "the steps")
     check(IMAGE["build"]["if"] == "steps.tag.outputs.build == 'true'", "a build only when the registry has none")
     check(GATE["commit status"]["if"] == "always()", "the mark's step runs after a failed gate too")
     for name, step in (("image/build", IMAGE["build"]), ("gate/gate", GATE["gate"])):
@@ -252,24 +340,29 @@ def test_shape():
     check(int(JOBS["gate"]["timeout-minutes"]) * 60 >= 1800 + 3600, "after a full wait for the lock the command has an hour")
     check(int(JOBS["image"]["timeout-minutes"]) * 60 >= 1800 + 1800, "after a full wait the build has half an hour")
 
-    # secrets: the job's token is not in the command's environment; the push login is in the image job only
-    check("TOKEN" not in GATE["gate"]["env"], "the job's token is not in the gate command's environment")
-    check(not [k for s in GATE.values() for k, v in s["env"].items() if "CI_PUSH" in v], "the gate job has no push login")
-    secrets = set(re.findall(r"secrets\.(\w+)", WF_TEXT))
-    check(secrets == {"CI_PULL_USER", "CI_PULL_TOKEN", "CI_PUSH_USER", "CI_PUSH_TOKEN", "GITEA_TOKEN"}, f"the secrets: {secrets}")
+    # secrets and variables: each where it is expected, and nowhere else
+    found = {p: v for p, v in leaves(WF) if "secrets." in v}
+    check(found == SECRETS, f"a secret is somewhere it is not expected, or missing: {sorted(set(found.items()) ^ set(SECRETS.items()))}")
     check(set(re.findall(r"vars\.(\w+)", WF_TEXT)) == {"CI_REGISTRY", "CI_TOOLS_IMAGE"}, "the variables")
-    check(set(re.findall(r"\$\{\{\s*(secrets\.[\w.]+)", "".join(s["run"] for j in (IMAGE, GATE) for s in j.values()))) == set(),
-          "no secret is written into a script's text: each comes through the step's environment")
+    # a script's text has no expression in it: the runner would paste a value (a secret, an input) into the script
+    # (the image job's build command is a script too, written in the step's env)
+    scripts = {p: v for p, v in leaves(WF) if p.endswith("/run") or p == "/jobs/image/steps/build/env/GATE_CMD"}
+    check(len(scripts) == 8, f"the scripts: {sorted(scripts)}")
+    for p, v in scripts.items():
+        check("${{" not in v, f"{p}: an expression inside a script's text")
+    check(not [p for p, v in leaves(WF) if re.search(r"token|secret|password", v, re.I) and "${{" in v and p not in SECRETS and p not in scripts],
+          "a token reaches a place that is not a secret's")
 
 
-def test_proven_steps_are_the_forges_text():
+def test_copied_steps_are_the_forges_text():
     def sha(s):
         return hashlib.sha256(s.encode()).hexdigest()
 
-    check(sha(IMAGE["checkout"]["run"]) == PROVEN["checkout"], "the image job's checkout is not the forge's proven text")
-    check(sha(GATE["gate"]["run"]) == PROVEN["gate"], "the gate step is not the forge's proven text")
+    check(sha(IMAGE["checkout"]["run"]) == PROVEN["checkout"], "the image job's checkout is not the forge's text")
+    check(sha(GATE["checkout"]["run"]) == PROVEN["checkout"], "the gate job's checkout is not the forge's text")
+    check(sha(GATE["gate"]["run"]) == PROVEN["gate"], "the gate step is not the forge's text")
     check(IMAGE["build"]["run"] == GATE["gate"]["run"], "the build takes the host's lock by the gate step's own script")
-    check(sha(GATE["commit status"]["run"]) == PROVEN["commit status"], "the mark's step is not the forge's proven text")
+    check(sha(GATE["commit status"]["run"]) == PROVEN["commit status"], "the mark's step is not the forge's text")
     co = {"REPO_URL": "${{ gitea.server_url }}/${{ gitea.repository }}.git", "SHA": "${{ gitea.sha }}", "TOKEN": "${{ secrets.GITEA_TOKEN }}"}
     check(IMAGE["checkout"]["env"] == co and GATE["checkout"]["env"] == co, "both checkouts: the server's own URL, the dispatched commit")
     what = "${{ gitea.repository }} (${{ gitea.ref_name }}) from ${{ gitea.actor }}@actions-run-${{ gitea.run_id }}"
@@ -292,9 +385,14 @@ def run_step(shell, script, cwd, **env):
 
 
 def have(*tools):
+    """True when every tool is here. A missing one skips the part that needs it, and in --strict fails."""
     missing = [t for t in tools if not shutil.which(t)]
     if missing:
-        skipped.append(f"{sys._getframe(1).f_code.co_name}: no {', '.join(missing)} here")
+        where = f"{sys._getframe(1).f_code.co_name}: no {', '.join(missing)} here"
+        if strict:
+            check(False, f"{where}: with --strict a missing tool is a failure, and the part was not run")
+        else:
+            skipped.append(where)
     return not missing
 
 
@@ -370,6 +468,8 @@ case "$1" in
   login) cat > "$T/login.stdin"; [ ! -e "$T/login-fails" ] || { echo "Error: unauthorized" >&2; exit 1; }
          echo secret-login > "$DOCKER_CONFIG/config.json" ;;
   pull)  [ -e "$DOCKER_CONFIG/config.json" ] || exit 9
+         # a pull that takes its time: it says that it is under way, and goes on when it is told to
+         [ ! -e "$T/pull-waits" ] || { echo up > "$T/ready"; cat "$T/go" > /dev/null; }
          [ ! -e "$T/registry-has-none" ] || { echo "Error: manifest unknown" >&2; exit 1; }; echo pulled ;;
   build) sha256sum | cut -c1-64 > "$T/build.stdin"; [ ! -e "$T/build-fails" ] || exit 1 ;;
   push)  [ -e "$DOCKER_CONFIG/config.json" ] || exit 9; echo pushed ;;
@@ -413,7 +513,7 @@ class Job:
                 os.unlink(os.path.join(self.t, name))
 
     def tag(self):
-        return hashlib.sha256(open(self.dockerfile, "rb").read()).hexdigest()[:12]
+        return hashlib.sha256(open(self.dockerfile, "rb").read()).hexdigest()         # all 64 digits
 
     def no_login_left(self, what, out):
         configs = set(self.lines("docker.configs"))
@@ -473,6 +573,44 @@ def test_the_tag_and_the_registrys_answer():
             check(rc == 2 and "CI_REGISTRY is not set" in out, f"the tag step ({shell}) without the registry's variable: {out}")
 
 
+def test_a_signal_to_the_tag_step_leaves_no_login():
+    """A real TERM, sent to the step's shell while its pull is under way and the login is in the step's folder.
+    A shell acts on a signal when the command it waits for has ended: the pull is then let go, the step ends with
+    143, and the folder with the login is gone. Without the step's trap for signals a POSIX sh dies at once and
+    runs no exit trap: the login would stay."""
+    if not have("bash", "sha256sum"):
+        return
+    for shell in SHELLS:
+        with tempfile.TemporaryDirectory() as t:
+            j = Job(t)
+            j.flag("pull-waits")
+            ready, go = os.path.join(t, "ready"), os.path.join(t, "go")
+            os.mkfifo(ready)
+            os.mkfifo(go)
+            step = subprocess.Popen([*SHELLS[shell], IMAGE["tag"]["run"]], cwd=t, env={**os.environ, **j.env},
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            # wait for the pull to say that it is under way, or for the step to end without ever reaching it
+            fd, up, logged_in = os.open(ready, os.O_RDONLY | os.O_NONBLOCK), b"", []
+            try:
+                while not up.endswith(b"\n") and step.poll() is None:
+                    if select.select([fd], [], [], 0.05)[0]:
+                        up += os.read(fd, 16)
+                if up:
+                    logged_in = os.listdir(os.path.join(t, "tmp"))
+                    step.send_signal(signal.SIGTERM)
+                    with open(go, "w"):                            # the pull ends; the shell now sees the signal
+                        pass
+            finally:
+                os.close(fd)
+                out, _ = step.communicate(timeout=60)
+            up = up.decode()
+            what = f"the tag step ({shell}), a TERM during the pull"
+            check(up == "up\n" and len(logged_in) == 1, f"{what}: the login was there when the signal came: {logged_in}")
+            check(step.returncode == 143, f"{what}: it ends with 143, not {step.returncode}: {out}")
+            check(os.listdir(os.path.join(t, "tmp")) == [], f"{what}: the login's folder is still there")
+            check(j.lines("output") == [], f"{what}: it gave a tag after the signal: {j.lines('output')}")
+
+
 def test_the_build_under_the_hosts_lock():
     """The build step is the gate step's script with the build as its command: it runs under the host's gate lock,
     builds from the Dockerfile alone, pushes, and leaves no login, also when the build fails. While a gate.sh run
@@ -520,87 +658,79 @@ def test_the_build_under_the_hosts_lock():
             check(j.lines("docker.calls") == [], f"{what}: docker was called: {j.lines('docker.calls')}")
 
 
-def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main",
-                           "-c", "commit.gpgsign=false", *args],
-                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def test_the_gate_jobs_checkout():
-    """The clone is in the cache volume and is reused; after the step the tree is exactly the dispatched commit:
-    nothing of an earlier commit, nothing untracked, and nothing of an earlier build."""
-    if not have("bash", "git"):
+def test_no_earlier_result():
+    """The gate job's first step: a result that an earlier run left in the job's folder is gone before anything
+    can fail, so the last step never takes it for this run's and marks a commit whose command never ran."""
+    if not have("bash"):
         return
-    script = GATE["checkout"]["run"]
+    check(list(GATE)[0] == "no earlier result", "it is the gate job's first step")
     for shell in SHELLS:
         with tempfile.TemporaryDirectory() as t:
-            origin, job, cache = (os.path.join(t, n) for n in ("origin", "job", "cache"))
-            for d in (origin, job):
-                os.mkdir(d)
-            git(origin, "init", "-q")
-            git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
-            with open(os.path.join(origin, ".gitignore"), "w") as f:
-                f.write("build/\n")
-            for name, text in (("a.c", "one\n"), ("gone.c", "gone\n")):
-                with open(os.path.join(origin, name), "w") as f:
-                    f.write(text)
-            git(origin, "add", "-A")
-            git(origin, "commit", "-qm", "first")
-            first = git(origin, "rev-parse", "HEAD")
-            with open(os.path.join(origin, "a.c"), "w") as f:
-                f.write("two\n")
-            git(origin, "rm", "-q", "gone.c")
-            git(origin, "commit", "-qam", "second")
-            second = git(origin, "rev-parse", "HEAD")
-            here = script.replace("/cache", cache)
-            env = dict(REPO_URL=origin, TOKEN="job-token", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
-            clone = os.path.join(cache, "src")
+            res = os.path.join(t, "gate.result")
+            rc, out = run_step(shell, GATE["no earlier result"]["run"], t)
+            check(rc == 0, f"the first step ({shell}) with nothing to remove: {out}")
+            with open(res, "w") as f:
+                f.write("exit 0\n")                               # an earlier run's, of the default command, passed
+            rc, out = run_step(shell, GATE["no earlier result"]["run"], t)
+            check(rc == 0 and not os.path.exists(res), f"the first step ({shell}) leaves an earlier result: {out}")
+            # ... and then this run's checkout fails: the last step finds no result and posts nothing
+            rc, out, seen = mark_step(t, shell, 201, DEFAULT_CMD, "failure", None)
+            check("the gate's command did not run to its end" in out and seen == {}, f"after it, no mark ({shell}): {out} {seen}")
 
-            rc, out = run_step(shell, here, job, SHA=first, **env)
-            check(rc == 2 and "no cache volume" in out and not os.path.exists(cache), f"checkout ({shell}) without the volume: {out}")
-            os.mkdir(cache)
-            rc, out = run_step(shell, here, job, SHA=first, **env)
-            what = f"checkout ({shell}), the first run"
-            check(rc == 0 and "a new one" in out and f"gate: {first} checked out" in out, f"{what}: {out}")
-            check(os.path.realpath(os.path.join(job, "src")) == os.path.realpath(clone), f"{what}: src is the clone in the volume")
-            check(read(os.path.join(clone, "a.c")) == "one\n" and os.path.exists(os.path.join(clone, "gone.c")), f"{what}: the commit's files")
-            check("job-token" not in out + read(os.path.join(clone, ".git", "config")), f"{what}: the job's token was kept or printed")
 
-            # what a run leaves behind: a build, a stray file, an edited file, and a lock file from a killed git
-            os.mkdir(os.path.join(clone, "build"))
-            for name, text in (("build/gone.o", "stale\n"), ("stray.txt", "x\n"), ("a.c", "edited\n"), (".git/index.lock", "")):
-                with open(os.path.join(clone, name), "w") as f:
-                    f.write(text)
-            rc, out = run_step(shell, here, job, SHA=second, **env)
-            what = f"checkout ({shell}), a later run on another commit"
-            check(rc == 0 and "is reused" in out and f"gate: {second} checked out" in out, f"{what}: {out}")
-            check(git(clone, "rev-parse", "HEAD") == second, f"{what}: HEAD is the dispatched commit")
-            check(subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=clone, capture_output=True).returncode != 0,
-                  f"{what}: HEAD is detached")
-            check(sorted(n for n in os.listdir(clone) if n != ".git") == [".gitignore", "a.c"] and read(os.path.join(clone, "a.c")) == "two\n",
-                  f"{what}: the tree is the commit's and nothing else: {sorted(os.listdir(clone))}")
-
-            rc, out = run_step(shell, here, job, SHA="0" * 40, **env)
-            check(rc != 0 and "checked out" not in out, f"checkout ({shell}) of a commit the server does not have: {out}")
+def instructions(text):
+    """A Dockerfile's instructions, in order: (WORD in capitals, the whole instruction with its continued lines)."""
+    out, cur = [], None
+    for line in text.split("\n"):
+        if cur is None:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            cur = line
+        else:
+            cur += "\n" + line
+        if not line.rstrip().endswith("\\"):
+            out.append((cur.split()[0].upper(), cur))
+            cur = None
+    return out
 
 
 def test_the_dockerfile():
     text = read(DOCKERFILE)
-    froms = re.findall(r"^FROM\s+(\S+)", text, re.M)
-    check(len(froms) == 1 and re.fullmatch(r"[a-z0-9/._-]+:[a-z0-9._-]+@sha256:[0-9a-f]{64}", froms[0]), f"the base is pinned by digest: {froms}")
-    check(not re.search(r"^\s*(COPY|ADD)\b", text, re.M),
-          "the Dockerfile copies something in: the tag is made from this file alone and the build has no context")
-    sources = set(re.findall(r"\bdeb\s+(\S+)", text))
-    check(sources and all(s.startswith("http://snapshot.debian.org/archive/") and "$SNAPSHOT" in s for s in sources),
+    ins = instructions(text)
+    # exactly these, whatever their case: a second FROM, a COPY or an ADD would bring in what the tag does not cover
+    check([w for w, _ in ins] == ["FROM", "ARG", "ARG", "RUN"], f"the Dockerfile's instructions: {[w for w, _ in ins]}")
+    body = "\n".join(i for _, i in ins)
+    check(not re.search(r"--mount|--from|<<", body, re.I), "a mount, another stage or a here-document brings something in")
+    froms = [i.split()[1:] for w, i in ins if w == "FROM"]
+    check(len(froms) == 1 and len(froms[0]) == 1 and re.fullmatch(r"[a-z0-9/._-]+:[a-z0-9._-]+@sha256:[0-9a-f]{64}", froms[0][0]),
+          f"one base, pinned by digest: {froms}")
+    args = [i.split(None, 1)[1] for w, i in ins if w == "ARG"]
+    check(any(re.fullmatch(r"SNAPSHOT=\d{8}T\d{6}Z", a) for a in args), f"the snapshot's moment is written in the file: {args}")
+    run = [i for w, i in ins if w == "RUN"][-1]
+    sources = re.findall(r"\bdeb\s+(\S+)\s+(\S+)", run)
+    check(sorted(sources) == [("http://snapshot.debian.org/archive/debian-security/$SNAPSHOT", "trixie-security"),
+                              ("http://snapshot.debian.org/archive/debian/$SNAPSHOT", "trixie"),
+                              ("http://snapshot.debian.org/archive/debian/$SNAPSHOT", "trixie-updates")],
           f"every package comes from the archive's snapshot at one moment: {sources}")
-    check(re.search(r"^ARG SNAPSHOT=\d{8}T\d{6}Z$", text, re.M) and "rm -f /etc/apt/sources.list.d/*" in text,
-          "the snapshot's moment is written in the file, and the base's own sources are removed")
+    check("rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list" in run and "> /etc/apt/sources.list" in run,
+          "the base's own sources are removed, and the snapshot's are the only ones")
+    check("-o Acquire::Check-Valid-Until=false" in run, "apt has to take a snapshot's indexes, which are past their date")
+    check(run.count("apt-get") == 2 and "--no-install-recommends" in run and not re.search(r"curl|wget|git clone|pip", run),
+          "the packages come by apt alone, and only those asked for")
 
 
 def main():
-    tests = [test_shape, test_nothing_private, test_proven_steps_are_the_forges_text, test_the_mark,
-             test_the_tag_and_the_registrys_answer, test_the_build_under_the_hosts_lock, test_the_gate_jobs_checkout,
-             test_the_dockerfile]
+    global strict
+    ap = argparse.ArgumentParser(description="The Actions gate's workflow and builder image file.")
+    ap.add_argument("--strict", action="store_true",
+                    help="a missing tool (sh, bash, git, flock, sha256sum) is a failure, not a skipped part: tools/check.sh's form")
+    strict = ap.parse_args().strict
+    if strict:
+        missing = [t for t in ("sh", "bash", "git", "flock", "sha256sum") if not shutil.which(t)]
+        check(not missing, f"with --strict every tool has to be here: no {', '.join(missing)}")
+    tests = [test_shape, test_nothing_private, test_copied_steps_are_the_forges_text, test_no_earlier_result, test_the_mark,
+             test_the_tag_and_the_registrys_answer, test_a_signal_to_the_tag_step_leaves_no_login,
+             test_the_build_under_the_hosts_lock, test_the_dockerfile]
     for t in tests:
         t()
     for s in skipped:

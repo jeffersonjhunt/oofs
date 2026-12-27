@@ -72,14 +72,14 @@ Every file compiles with `-std=c99 -Wall -Wextra -Werror -pedantic`, and the lib
 whose object sizes `check.sh` prints, and `build/san` with the address and undefined behaviour sanitizers, which
 runs every test again.
 
-**The gate, at a branch's end, is `tools/check.sh`, and while both exist it can be run two ways** on the
-project's build hosts. The gate of record is the fleet's gate tool, `gate.sh --host any LOG tools/check.sh`, from
-the branch's worktree, until the owner says otherwise. The second way is a job on the fleet's Actions runner,
-started on request for a pushed commit: [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) runs
-`tools/check.sh` in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile) (pinned: the base by
-digest, the packages by a snapshot of Debian's archive), from a clean build, and marks the commit. The
+**The gate, at a branch's end, is `tools/check.sh` run by the fleet's gate tool** on one of the project's build
+hosts: `gate.sh --host any LOG tools/check.sh`, from the branch's worktree. There is a second way, which is a try
+and not the gate until [AGENTS.md](AGENTS.md) says otherwise: a job on the fleet's Actions runner, started on
+request for a pushed commit. [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) runs `tools/check.sh` on a
+fresh clone, in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile) (pinned: the base by
+digest, the packages by a snapshot of Debian's archive), and marks the commit. The
 [runbook](tools/builder/README.md) lists what has to exist before the first run, the checks that compare the two
-ways, and the undo; no run has been dispatched yet. Both need the project's own hosts: anywhere else, run
+ways, and the undo; nothing of it has run on the runner yet. Both need the project's own hosts: anywhere else, run
 `tools/check.sh` itself.
 
 ```sh

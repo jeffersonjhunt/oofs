@@ -1,22 +1,32 @@
-# The gate as an Actions job on the fleet's runner: tools/check.sh on the dispatched commit, in this repository's
-# own builder image, on a build host. The runbook is tools/builder/README.md; `gate.sh --host` stays the gate of
-# record until the owner says otherwise (AGENTS.md).
+# The gate as an Actions job on the fleet's runner: tools/check.sh on a fresh clone of the dispatched commit, in
+# this repository's own builder image, on a build host. The runbook is tools/builder/README.md. A run here is a try
+# until AGENTS.md says this repository's gate is on the runner: today it says `gate.sh --host`.
 #
 # It runs on request only, once at a branch's end. This file names no host, address, registry or account: the clone
 # comes from the server's own URL, the registry and the two images from variables, the logins from secrets, the
-# runner from its label. There is no `uses:`: nothing is fetched from anywhere but this repository, the registry
-# and, when the builder image has to be built, Debian's archive.
+# runner from its label. There is no `uses:`. Nothing is fetched but this repository, the two images from the
+# fleet's registry and, only when the builder image has to be built, its base from Docker Hub (no login) and its
+# packages from Debian's snapshot archive.
 #
 # Two jobs:
 #   image   finds the builder image by a tag made from tools/builder/Dockerfile's content, and builds and pushes
 #           it only when the registry has none. It runs in the fleet's tools image with the host's Docker socket,
 #           which is root on the host: this is the one place this file asks for it.
-#   gate    runs the command in that image, with no socket, under the build host's gate lock, and puts the mark
-#           `gate` on the commit for the default command.
+#   gate    runs the command in that image, with no socket and nothing kept from an earlier run, under the build
+#           host's gate lock, and puts the mark `gate` on the commit for the default command.
 #
-# The steps named `checkout` (in the image job), `gate` and `commit status`, and the image job's `build` script,
-# are the forge repository's proven ones, byte for byte (forge: .gitea/workflows/gate.yaml): tests/test_gate.py
-# holds them to that text. Change them there first, not here.
+# The steps named `checkout`, `gate` and `commit status`, and the script of the image job's `build` step, are
+# copies of the forge repository's workflow (forge: .gitea/workflows/gate.yaml, as last changed in its commit
+# cf02376). tests/test_gate.py holds each copy equal to that one text, so an edit here is caught; it does not
+# follow the forge. When the forge's workflow changes, this copy is brought level by a pull request here that
+# changes the texts and the test's hashes together.
+#
+# What that text has done on a build host (2026-12-27, the forge's runs 6 to 9, recorded on forge issue 14): the
+# checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in its turn; the
+# holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with exit 1; a
+# cancel while the command ran, which left nothing behind; and the last step's `NO mark` paths. NEVER YET RUN ON A
+# HOST: posting a mark (a run of the default command). Nothing of this file's own (the image job's `tag` and
+# `build`, the two-job form) has run on a host.
 name: gate
 
 on:
@@ -73,13 +83,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           echo "gate: $SHA checked out"
 
-      # The tag is the first 12 hex digits of the Dockerfile's SHA-256: the file alone, because the image is built
-      # from the file alone, with no build context. The registry is asked by a pull: when it has the tag, the pull
-      # also leaves the image on this host for the gate job, and nothing is built. Any pull that fails is taken as
-      # "the registry has none" and docker's own words stay in the log: if the registry could not be reached at
-      # all, the build step's push fails and says so. The login is the push account's, in a Docker config of this
-      # step's own, removed when the step ends however it ends; the token reaches docker on its input, never in an
-      # argument. The host's own Docker config is never read or written.
+      # The tag is the Dockerfile's whole SHA-256, 64 hex digits: the file alone, because the image is built from
+      # the file alone, with no build context.
+      # - The login comes first: the push account's, in a Docker config folder of this step's own. A registry that
+      #   cannot be reached, or that refuses the login, stops the step there: nothing is asked, nothing is built.
+      # - The registry is then asked by a pull. When it has the tag, the pull also leaves the image on this host
+      #   for the gate job, and nothing is built. A pull that fails after a good login is taken as "the registry
+      #   has none", whatever its reason, and docker's own words stay in the log: if the reason was another one,
+      #   the next step makes a build that was not needed, and its push then says what is wrong.
+      # - The token reaches docker on its input, never in an argument. The config folder is removed when the step
+      #   exits and when it is signalled (HUP, INT, TERM); after a kill it goes with the job's container, which is
+      #   where it is. The host's own Docker config is never read or written.
       - name: tag
         id: tag
         env:
@@ -88,8 +102,8 @@ jobs:
           PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN }}
         run: |
           set -eu
-          tag=$(sha256sum src/tools/builder/Dockerfile | cut -c1-12)
-          [ "${#tag}" -eq 12 ] || { echo "image: no tag could be made from the Dockerfile"; exit 2; }
+          tag=$(sha256sum src/tools/builder/Dockerfile | cut -c1-64)
+          [ "${#tag}" -eq 64 ] || { echo "image: no tag could be made from the Dockerfile"; exit 2; }
           [ -n "$REGISTRY" ] || { echo "image: the variable CI_REGISTRY is not set: refused, nothing was asked"; exit 2; }
           cfg=$(mktemp -d)
           trap 'rm -rf "$cfg"' EXIT
@@ -108,14 +122,14 @@ jobs:
 
       # Only when the registry has none. A build is load on the host, so it takes the build host's gate lock, by
       # the gate step's own script (below, in the gate job): the same wait in the lock's queue, the same holder's
-      # record. What runs under the lock is GATE_CMD: a login of its own, the build from the Dockerfile alone
-      # (on docker's input: no build context), and the push.
+      # record. What runs under the lock is GATE_CMD: a login of its own (removed as the tag step's is), the build
+      # from the Dockerfile alone (on docker's input: no build context), and the push.
       - name: build
         if: steps.tag.outputs.build == 'true'
         env:
           GATE_CMD: |
             set -eu
-            tag=$(sha256sum tools/builder/Dockerfile | cut -c1-12)
+            tag=$(sha256sum tools/builder/Dockerfile | cut -c1-64)
             cfg=$(mktemp -d)
             trap 'rm -rf "$cfg"' EXIT
             trap 'exit 143' HUP INT TERM
@@ -206,20 +220,16 @@ jobs:
       credentials:
         username: ${{ secrets.CI_PULL_USER }}
         password: ${{ secrets.CI_PULL_TOKEN }}
-      # this repository's cache volume on the build host: it holds the clone, and nothing of a build (below)
-      volumes:
-        - gate-oofs:/cache
     steps:
-      # The clone lives in the cache volume and is reused: each run fetches the one dispatched commit into it and
-      # checks it out detached, exactly. `src` in the job's own folder is a link to it, which is where the gate
-      # step looks.
-      #
-      # THE BUILD OUTPUT IS NOT KEPT: `git clean -x` removes the ignored build/ too, so every gate builds from
-      # nothing. The Makefile's dependencies are not enough to trust a kept one in a gate: an object does not
-      # depend on the Makefile (changed flags would not rebuild it) nor on the compiler (a new builder image),
-      # and the object of a source file that was deleted stays in build/ and in the library's archive, so a
-      # link that should fail would pass. To keep the output, the Makefile has to close those first; then this
-      # is `git clean -fdq`.
+      # This repository's own first step, before anything can fail: no result of an earlier run is in the job's
+      # folder, so the last step can only ever read this run's. (Whether a runner ever reuses a job's folder is
+      # not known; the gate step removes the file too, but only once it starts.)
+      - name: no earlier result
+        run: |
+          rm -f gate.result
+
+      # A fresh clone of exactly the dispatched commit in the job's own folder, every run. Nothing is kept from
+      # one run to the next: no clone, no build output.
       - name: checkout
         env:
           REPO_URL: ${{ gitea.server_url }}/${{ gitea.repository }}.git
@@ -230,23 +240,10 @@ jobs:
           # the job's token goes to git through its environment, never an argument or a file
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $TOKEN"
           export GIT_TERMINAL_PROMPT=0
-          clone=/cache/src
-          [ -d /cache ] || { echo "gate: this job has no cache volume at /cache: refused, nothing was run"; exit 2; }
-          rm -rf src && ln -s "$clone" src
-          if [ -d "$clone/.git" ]; then
-            echo "gate: the clone in the cache volume is reused"
-            # one job at a time has this volume: a lock file here is what a killed run left
-            rm -f "$clone/.git/index.lock" "$clone/.git/shallow.lock"
-          else
-            rm -rf "$clone" && git init -q "$clone"
-            echo "gate: the cache volume had no clone: a new one"
-          fi
-          cd "$clone"
+          rm -rf src && git init -q src && cd src
           git fetch -q --depth 1 "$REPO_URL" "$SHA"
-          git -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD
-          git clean -fdxq
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SHA"
-          test -z "$(git status --porcelain --ignored)"
           echo "gate: $SHA checked out"
 
       # While gate.sh --host still exists, the check runs under the build host's own gate lock, which the runner

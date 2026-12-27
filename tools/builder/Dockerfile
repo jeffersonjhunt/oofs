@@ -8,9 +8,14 @@
 #
 # No FUSE and no Docker: oofs-fuse's tests are tools/fuse-check.sh's, in tools/docker/Dockerfile's image.
 #
-# THE IMAGE'S TAG IS THE FIRST 12 HEX DIGITS OF THIS FILE'S SHA-256, and the workflow builds it from this file
-# alone, with no build context. So any change here, a comment too, makes a new tag and one build; and this file
-# cannot COPY or ADD anything (tests/test_gate.py holds that). If it ever must, the tag has to cover what it copies.
+# THE IMAGE'S TAG IS THIS FILE'S SHA-256, all 64 hex digits, and the workflow builds it from this file alone, with
+# no build context. So any change here, a comment too, makes a new tag and one build; and this file has one FROM,
+# and no COPY, ADD or mount (tests/test_gate.py holds that). If it ever must, the tag has to cover what comes in.
+#
+# What a build fetches, and from where:
+# - the base, from Docker Hub, without a login: once for each build host and base digest. A host that does not
+#   have it yet and cannot reach Docker Hub, or is over its limit for pulls without a login, fails the build;
+# - the packages, from Debian's snapshot archive, over HTTP.
 #
 # How far it is pinned:
 # - the base, by digest (Debian 13, trixie, the slim variant; the digest is the multi-platform index);
@@ -18,7 +23,7 @@
 #   the same file installs the same versions for as long as that service keeps the moment. Debian's own archive
 #   cannot do this: it drops a version when a newer one arrives. No version is written out package by package;
 #   the moment fixes them all, the dependencies included.
-# - not pinned: the snapshot service itself being there. Without it the build fails; it never falls back.
+# - not pinned: the snapshot service and Docker Hub being there. Without one a build fails; it never falls back.
 # To move to newer packages, change SNAPSHOT (and the base's digest to one from about the same day).
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
