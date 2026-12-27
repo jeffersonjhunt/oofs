@@ -1,0 +1,372 @@
+# The gate as an Actions job on the fleet's runner: tools/check.sh on the dispatched commit, in this repository's
+# own builder image, on a build host. The runbook is tools/builder/README.md; `gate.sh --host` stays the gate of
+# record until the owner says otherwise (AGENTS.md).
+#
+# It runs on request only, once at a branch's end. This file names no host, address, registry or account: the clone
+# comes from the server's own URL, the registry and the two images from variables, the logins from secrets, the
+# runner from its label. There is no `uses:`: nothing is fetched from anywhere but this repository, the registry
+# and, when the builder image has to be built, Debian's archive.
+#
+# Two jobs:
+#   image   finds the builder image by a tag made from tools/builder/Dockerfile's content, and builds and pushes
+#           it only when the registry has none. It runs in the fleet's tools image with the host's Docker socket,
+#           which is root on the host: this is the one place this file asks for it.
+#   gate    runs the command in that image, with no socket, under the build host's gate lock, and puts the mark
+#           `gate` on the commit for the default command.
+#
+# The steps named `checkout` (in the image job), `gate` and `commit status`, and the image job's `build` script,
+# are the forge repository's proven ones, byte for byte (forge: .gitea/workflows/gate.yaml): tests/test_gate.py
+# holds them to that text. Change them there first, not here.
+name: gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "the check to run, from the repository's root"
+        default: "tools/check.sh"
+      runner:
+        description: "build = any build host; build-1 = that one"
+        default: "build"
+
+# one gate at a time for a ref: a second dispatch for the same ref waits for the first
+concurrency:
+  group: gate-${{ gitea.ref }}
+
+env:
+  # the fleet's fixed test time (2026-12-04 12:00:00 UTC), as gate.sh sets it: no run sees the wall clock
+  SOURCE_DATE_EPOCH: "1796385600"
+  # the same text as the `command` input's default. Only a run of exactly this command is the gate, and only such
+  # a run puts a mark on the commit: any other command is a try, and its result is in the run's log alone.
+  GATE_DEFAULT_CMD: "tools/check.sh"
+
+jobs:
+  image:
+    runs-on: ${{ inputs.runner }}
+    # a build waits for the host's gate lock, 30 minutes at most (GATE_WAIT), and then has half an hour
+    timeout-minutes: 60
+    container:
+      # the fleet's tools image: sh, git, the docker command with its build plugin, flock, sha256sum (the runbook)
+      image: ${{ vars.CI_TOOLS_IMAGE }}
+      credentials:
+        username: ${{ secrets.CI_PULL_USER }}
+        password: ${{ secrets.CI_PULL_TOKEN }}
+      # the host's Docker: root on the host. The runner gives it only to a workflow that asks here.
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: checkout
+        env:
+          REPO_URL: ${{ gitea.server_url }}/${{ gitea.repository }}.git
+          SHA: ${{ gitea.sha }}
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -eu
+          # the job's token goes to git through its environment, never an argument or a file
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $TOKEN"
+          export GIT_TERMINAL_PROMPT=0
+          rm -rf src && git init -q src && cd src
+          git fetch -q --depth 1 "$REPO_URL" "$SHA"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+          echo "gate: $SHA checked out"
+
+      # The tag is the first 12 hex digits of the Dockerfile's SHA-256: the file alone, because the image is built
+      # from the file alone, with no build context. The registry is asked by a pull: when it has the tag, the pull
+      # also leaves the image on this host for the gate job, and nothing is built. Any pull that fails is taken as
+      # "the registry has none" and docker's own words stay in the log: if the registry could not be reached at
+      # all, the build step's push fails and says so. The login is the push account's, in a Docker config of this
+      # step's own, removed when the step ends however it ends; the token reaches docker on its input, never in an
+      # argument. The host's own Docker config is never read or written.
+      - name: tag
+        id: tag
+        env:
+          REGISTRY: ${{ vars.CI_REGISTRY }}
+          PUSH_USER: ${{ secrets.CI_PUSH_USER }}
+          PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN }}
+        run: |
+          set -eu
+          tag=$(sha256sum src/tools/builder/Dockerfile | cut -c1-12)
+          [ "${#tag}" -eq 12 ] || { echo "image: no tag could be made from the Dockerfile"; exit 2; }
+          [ -n "$REGISTRY" ] || { echo "image: the variable CI_REGISTRY is not set: refused, nothing was asked"; exit 2; }
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          trap 'exit 143' HUP INT TERM
+          export DOCKER_CONFIG="$cfg"
+          printf '%s' "$PUSH_TOKEN" | docker login -u "$PUSH_USER" --password-stdin "$REGISTRY" > /dev/null
+          if docker pull -q "$REGISTRY/ci/oofs-builder:$tag" > /dev/null; then
+            build=false
+            echo "image: the registry has ci/oofs-builder:$tag, and it is on this host: nothing is built"
+          else
+            build=true
+            echo "image: the registry gave no ci/oofs-builder:$tag (docker's words are above): the next step builds it"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # Only when the registry has none. A build is load on the host, so it takes the build host's gate lock, by
+      # the gate step's own script (below, in the gate job): the same wait in the lock's queue, the same holder's
+      # record. What runs under the lock is GATE_CMD: a login of its own, the build from the Dockerfile alone
+      # (on docker's input: no build context), and the push.
+      - name: build
+        if: steps.tag.outputs.build == 'true'
+        env:
+          GATE_CMD: |
+            set -eu
+            tag=$(sha256sum tools/builder/Dockerfile | cut -c1-12)
+            cfg=$(mktemp -d)
+            trap 'rm -rf "$cfg"' EXIT
+            trap 'exit 143' HUP INT TERM
+            export DOCKER_CONFIG="$cfg"
+            printf '%s' "$PUSH_TOKEN" | docker login -u "$PUSH_USER" --password-stdin "$REGISTRY" > /dev/null
+            docker build -t "$REGISTRY/ci/oofs-builder:$tag" - < tools/builder/Dockerfile
+            docker push -q "$REGISTRY/ci/oofs-builder:$tag" > /dev/null
+            echo "image: ci/oofs-builder:$tag was built and pushed"
+          GATE_WAIT: "1800"
+          GATE_POLL: "5"
+          WHAT: ${{ gitea.repository }} (${{ gitea.ref_name }}) from ${{ gitea.actor }}@actions-run-${{ gitea.run_id }}
+          REGISTRY: ${{ vars.CI_REGISTRY }}
+          PUSH_USER: ${{ secrets.CI_PUSH_USER }}
+          PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN }}
+        run: |
+          set -u
+          res=$PWD/gate.result probe=$PWD/gate.flock-probe
+          rm -f "$res"
+          [ -n "$(printf '%s' "$GATE_CMD" | tr -d '[:space:]')" ] || {
+            echo "gate: the command is empty: refused, nothing was run"; exit 2; }
+          cd src
+          lock=/gate/gate.lock rec=/gate/gate.lock.holder
+          [ -e "$lock" ] && [ -e "$rec" ] || {
+            echo "gate: this runner does not mount the host's gate lock at /gate: refused, nothing was run"; exit 2; }
+          holder() {
+            if ! flock -sn "$rec" true 2>/dev/null && [ -s "$rec" ]; then head -n 1 "$rec" | tr -d '\000-\037\177'
+            else echo "an unknown holder (it left no record)"; fi
+          }
+          # The wait is in the lock's own queue: a blocking flock, bounded by GATE_WAIT, as gate.sh's waiters do. A
+          # blocked waiter is handed the lock in its turn; a loop of tries is not in the queue, and never gets the
+          # lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is found by one try on a
+          # file of this job's own that nobody holds, which costs no wait, and only then the wait is a loop of tries.
+          exec 9< "$lock"
+          waited=0
+          if ! flock -n 9; then
+            if [ "$GATE_WAIT" -le 0 ]; then
+              echo "gate: waited 0s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+            fi
+            echo "gate: waiting up to ${GATE_WAIT}s for this host's gate lock, held by $(holder)"
+            has_w=''
+            if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=1; fi
+            rm -f "$probe"
+            if [ -n "$has_w" ]; then
+              echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
+              t0=$(date +%s)
+              flock -w "$GATE_WAIT" 9 || waited=timeout
+              t1=$(date +%s)
+              if [ "$waited" = timeout ]; then
+                echo "gate: waited $((t1 - t0))s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+              fi
+              waited=$((t1 - t0))
+            else
+              echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
+              until flock -n 9; do
+                if [ "$waited" -ge "$GATE_WAIT" ]; then
+                  echo "gate: waited ${waited}s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+                fi
+                sleep "$GATE_POLL"
+                waited=$((waited + GATE_POLL))
+              done
+            fi
+            echo "gate: got this host's gate lock after ${waited}s"
+          fi
+          wrote=''
+          if [ -w "$rec" ]; then
+            exec 8>> "$rec"; flock 8
+            echo "$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')" > "$rec" && wrote=1
+          else
+            # the record is left alone and unlocked: a record nobody has locked is stale to gate.sh, not a holder
+            echo "gate: the lock is held, but this job may not write its holder's record: a waiting run will see an unknown holder"
+          fi
+          # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
+          s=0
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$GATE_CMD" ) 8<&- || s=$?
+          echo "exit $s" > "$res"
+          [ -z "$wrote" ] || : > "$rec"
+          echo "gate: exit $s"
+          exit $s
+
+  gate:
+    needs: image
+    runs-on: ${{ inputs.runner }}
+    # the wait for the host's gate lock is 30 minutes at most (GATE_WAIT, as gate.sh's); the command gets what is
+    # left of these 90: an hour after a full wait, less the seconds of the checkout
+    timeout-minutes: 90
+    container:
+      image: ${{ vars.CI_REGISTRY }}/ci/oofs-builder:${{ needs.image.outputs.tag }}
+      credentials:
+        username: ${{ secrets.CI_PULL_USER }}
+        password: ${{ secrets.CI_PULL_TOKEN }}
+      # this repository's cache volume on the build host: it holds the clone, and nothing of a build (below)
+      volumes:
+        - gate-oofs:/cache
+    steps:
+      # The clone lives in the cache volume and is reused: each run fetches the one dispatched commit into it and
+      # checks it out detached, exactly. `src` in the job's own folder is a link to it, which is where the gate
+      # step looks.
+      #
+      # THE BUILD OUTPUT IS NOT KEPT: `git clean -x` removes the ignored build/ too, so every gate builds from
+      # nothing. The Makefile's dependencies are not enough to trust a kept one in a gate: an object does not
+      # depend on the Makefile (changed flags would not rebuild it) nor on the compiler (a new builder image),
+      # and the object of a source file that was deleted stays in build/ and in the library's archive, so a
+      # link that should fail would pass. To keep the output, the Makefile has to close those first; then this
+      # is `git clean -fdq`.
+      - name: checkout
+        env:
+          REPO_URL: ${{ gitea.server_url }}/${{ gitea.repository }}.git
+          SHA: ${{ gitea.sha }}
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -eu
+          # the job's token goes to git through its environment, never an argument or a file
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $TOKEN"
+          export GIT_TERMINAL_PROMPT=0
+          clone=/cache/src
+          [ -d /cache ] || { echo "gate: this job has no cache volume at /cache: refused, nothing was run"; exit 2; }
+          rm -rf src && ln -s "$clone" src
+          if [ -d "$clone/.git" ]; then
+            echo "gate: the clone in the cache volume is reused"
+            # one job at a time has this volume: a lock file here is what a killed run left
+            rm -f "$clone/.git/index.lock" "$clone/.git/shallow.lock"
+          else
+            rm -rf "$clone" && git init -q "$clone"
+            echo "gate: the cache volume had no clone: a new one"
+          fi
+          cd "$clone"
+          git fetch -q --depth 1 "$REPO_URL" "$SHA"
+          git -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD
+          git clean -fdxq
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test -z "$(git status --porcelain --ignored)"
+          echo "gate: $SHA checked out"
+
+      # While gate.sh --host still exists, the check runs under the build host's own gate lock, which the runner
+      # mounts at /gate, so that this job and a gate.sh run never overlap on a host. The holder's record is one line
+      # in gate.sh's form, kept locked while the check runs and emptied afterwards. The command keeps the lock's
+      # descriptor: the lock lasts until the command's last process has ended, also when this step is killed.
+      - name: gate
+        env:
+          GATE_CMD: ${{ inputs.command }}
+          GATE_WAIT: "1800"
+          GATE_POLL: "5"
+          WHAT: ${{ gitea.repository }} (${{ gitea.ref_name }}) from ${{ gitea.actor }}@actions-run-${{ gitea.run_id }}
+        run: |
+          set -u
+          res=$PWD/gate.result probe=$PWD/gate.flock-probe
+          rm -f "$res"
+          [ -n "$(printf '%s' "$GATE_CMD" | tr -d '[:space:]')" ] || {
+            echo "gate: the command is empty: refused, nothing was run"; exit 2; }
+          cd src
+          lock=/gate/gate.lock rec=/gate/gate.lock.holder
+          [ -e "$lock" ] && [ -e "$rec" ] || {
+            echo "gate: this runner does not mount the host's gate lock at /gate: refused, nothing was run"; exit 2; }
+          holder() {
+            if ! flock -sn "$rec" true 2>/dev/null && [ -s "$rec" ]; then head -n 1 "$rec" | tr -d '\000-\037\177'
+            else echo "an unknown holder (it left no record)"; fi
+          }
+          # The wait is in the lock's own queue: a blocking flock, bounded by GATE_WAIT, as gate.sh's waiters do. A
+          # blocked waiter is handed the lock in its turn; a loop of tries is not in the queue, and never gets the
+          # lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is found by one try on a
+          # file of this job's own that nobody holds, which costs no wait, and only then the wait is a loop of tries.
+          exec 9< "$lock"
+          waited=0
+          if ! flock -n 9; then
+            if [ "$GATE_WAIT" -le 0 ]; then
+              echo "gate: waited 0s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+            fi
+            echo "gate: waiting up to ${GATE_WAIT}s for this host's gate lock, held by $(holder)"
+            has_w=''
+            if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=1; fi
+            rm -f "$probe"
+            if [ -n "$has_w" ]; then
+              echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
+              t0=$(date +%s)
+              flock -w "$GATE_WAIT" 9 || waited=timeout
+              t1=$(date +%s)
+              if [ "$waited" = timeout ]; then
+                echo "gate: waited $((t1 - t0))s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+              fi
+              waited=$((t1 - t0))
+            else
+              echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
+              until flock -n 9; do
+                if [ "$waited" -ge "$GATE_WAIT" ]; then
+                  echo "gate: waited ${waited}s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+                fi
+                sleep "$GATE_POLL"
+                waited=$((waited + GATE_POLL))
+              done
+            fi
+            echo "gate: got this host's gate lock after ${waited}s"
+          fi
+          wrote=''
+          if [ -w "$rec" ]; then
+            exec 8>> "$rec"; flock 8
+            echo "$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')" > "$rec" && wrote=1
+          else
+            # the record is left alone and unlocked: a record nobody has locked is stale to gate.sh, not a holder
+            echo "gate: the lock is held, but this job may not write its holder's record: a waiting run will see an unknown holder"
+          fi
+          # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
+          s=0
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$GATE_CMD" ) 8<&- || s=$?
+          echo "exit $s" > "$res"
+          [ -z "$wrote" ] || : > "$rec"
+          echo "gate: exit $s"
+          exit $s
+
+      # A dispatched run makes no mark on the commit by itself, so the job posts one: context `gate`, and only for
+      # the workflow's default command that ran to its end. Any other command, or a command that never ran (the lock
+      # wait ended, the checkout failed, the run was cancelled), gets NO mark, and the log says so. Whether the job's
+      # token may post a status is not settled: a refusal is printed plainly and does not change the job's result.
+      - name: commit status
+        if: always()
+        env:
+          API: ${{ gitea.api_url }}
+          REPO: ${{ gitea.repository }}
+          SHA: ${{ gitea.sha }}
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+          RESULT: ${{ job.status }}
+          RUN: ${{ gitea.run_id }}
+          GATE_CMD: ${{ inputs.command }}
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+        run: |
+          python3 -I - <<'PY' || echo "gate: the commit status step itself failed: NO mark was posted on the commit"
+          import json, os, re, sys, urllib.error, urllib.request
+          e = os.environ
+          try:
+              ran = re.fullmatch(r"exit (\d+)\n", open("gate.result").read())
+          except OSError:
+              ran = None
+          if e["GATE_CMD"] != e["GATE_DEFAULT_CMD"]:
+              sys.exit(print(f"gate: NO mark on {e['SHA']}: the command was not the workflow's default, so this run "
+                             f"is a try and not the gate (job {e['RESULT']})"))
+          if not ran:
+              sys.exit(print(f"gate: NO mark on {e['SHA']}: the gate's command did not run to its end (job {e['RESULT']})"))
+          if e["RESULT"] not in ("success", "failure"):
+              sys.exit(print(f"gate: NO mark on {e['SHA']}: the job is {e['RESULT']}"))
+          code = int(ran.group(1))
+          state = "success" if code == 0 else "failure"
+          body = {"state": state, "context": "gate", "description": f"gate {state}: exit {code} (Actions run {e['RUN']})"}
+          req = urllib.request.Request(f"{e['API']}/repos/{e['REPO']}/statuses/{e['SHA']}", method="POST",
+                                       data=json.dumps(body).encode(),
+                                       headers={"Authorization": f"token {e['TOKEN']}", "Content-Type": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print(f"gate: commit status '{state}' posted on {e['SHA']} (HTTP {r.status})")
+          except urllib.error.HTTPError as err:
+              print(f"gate: REFUSED: the job's token could not post the commit status (HTTP {err.code}): "
+                    f"NO mark is on {e['SHA']}; the run's own result stands")
+          except OSError as err:
+              print(f"gate: the commit status could not be sent ({err.__class__.__name__}): NO mark is on {e['SHA']}")
+          PY
+          exit 0

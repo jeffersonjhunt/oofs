@@ -37,6 +37,22 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
 - **A branch, once, at its end, the gate:** `tools/check.sh`, which is quick: 34 seconds when measured on
   2026-12-25 (reported, not pinned; `--long` and `tools/fuse-check.sh` have not been measured). Add `tools/fuse-check.sh` only if `fuse/` changed, or
   what it calls in the library did.
+- **The gate can be run two ways while both exist** (issue 13):
+  - **`gate.sh --host any LOG tools/check.sh`**, from the branch's worktree (the fleet's gate tool, installed with the
+    sdlc skills). **This is the gate of record until the owner says otherwise.**
+  - **A dispatch of `.gitea/workflows/gate.yaml`** on the fleet's Actions runner, for a pushed commit. It runs
+    `tools/check.sh` in this repository's builder image (`tools/builder/Dockerfile`), from a clean build, under the
+    same lock on the build host, and puts the commit mark `gate` on the commit for that command only. Until it has
+    been shown to agree with `gate.sh --host`, its mark is a second opinion and does not replace the gate of
+    record. Any other `command` is a try and leaves no mark.
+  - **The runbook is `tools/builder/README.md`:** what must exist before the first dispatch, the checks, what is
+    still to prove on a host, and the undo. No run has been dispatched yet (2026-12-27); the first is the
+    coordinator's, on the owner's word.
+  - `tests/test_gate.py` (part of `tools/check.sh`) holds the workflow and the Dockerfile. The workflow's `gate`
+    and `commit status` steps are the forge repository's proven text: change them there first. A change to the
+    Dockerfile, a comment too, makes a new image tag and one build on the next dispatch.
+  - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
+    logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
   `tools/fuse-check.sh`.
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.

@@ -1,9 +1,9 @@
 #!/bin/sh
 # check.sh: the repository's one gate. It builds the library and tools twice (-Os, and with the address and
 # undefined sanitizers), runs the unit tests and the tool tests on both builds, checks the order tables, the
-# registry and the CRC-32C table, and prints the library's object sizes. Any failure stops it with a non-zero
-# status. It needs no Docker and no FUSE: oofs-fuse's tests, which need both, are tools/fuse-check.sh's (README.md,
-# "The Docker route").
+# registry and the CRC-32C table, checks the Actions gate's workflow and builder image file (tests/test_gate.py),
+# and prints the library's object sizes. Any failure stops it with a non-zero status. It needs no Docker and no
+# FUSE: oofs-fuse's tests, which need both, are tools/fuse-check.sh's (README.md, "The Docker route").
 #
 #   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
@@ -53,6 +53,9 @@ step "order tables, registry and the CRC-32C table"
 python3 -I tools/check_order.py
 python3 -I tools/check_registry.py
 python3 -I tools/gen_crc32c.py --check
+
+step "the gate's workflow and builder image (the files, and the workflow's steps run against stand-ins: no host, no Docker)"
+python3 -I tests/test_gate.py
 
 step "library object sizes (-Os, host gcc: a trend, not the 65C816's figure)"
 size $(ls build/rel/lib/*.o | sort)
