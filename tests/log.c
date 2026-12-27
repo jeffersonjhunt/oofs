@@ -393,14 +393,21 @@ static void test_index(void)
     ix_reads(&r, &v, 0, 20);
 
     /* committed and not home, as a crash leaves them: a mount's scan builds the index again */
+    gen = v.log_gen;
     for (round = 0; round < 12; round++) {
         CHECK_EQ(oofs_tx_begin(&v), 0);
         memcpy(ix_open, ix_kept, sizeof ix_open);
-        for (k = 0; k < 8; k++)
-            CHECK_EQ(ix_write(&v, rnd(IX_N - 4), 1 + rnd(4), 1), 0);
+        for (k = 0; k < 8; k++) {
+            /* one draw at a time: the order of a call's arguments is the compiler's, and differs by machine */
+            at = rnd(IX_N - 4);
+            count = 1 + rnd(4);
+            CHECK_EQ(ix_write(&v, at, count, 1), 0);
+        }
         CHECK_EQ(oofs_tx_end(&v, 0, 1), 0);
         memcpy(ix_kept, ix_open, sizeof ix_kept);
     }
+    /* no checkpoint in the rounds: one (under half the log left) would leave fewer than twelve to replay */
+    CHECK_EQ(v.log_gen, gen);
     CHECK(v.log_done > 1);
     crash(&r);
     restore(&r, &v);
