@@ -1,6 +1,8 @@
-# The gate as an Actions job on the fleet's runner: tools/check.sh on a fresh clone of the dispatched commit, in
-# this repository's own builder image, on a build host. The runbook is tools/builder/README.md. A run here is a try
-# until AGENTS.md says this repository's gate is on the runner: today it says `gate.sh --host`.
+# This repository's gate: tools/check.sh on a fresh clone of the dispatched commit, in this repository's own
+# builder image, as an Actions job on the fleet's runner, on a build host. A run of the default command is the
+# gate, and the mark `gate` it puts on the commit is the gate's record: AGENTS.md says so (the owner, 2026-12-27),
+# with how a run is started and followed. A run of any other command is a try and marks nothing. The runbook is
+# tools/builder/README.md.
 #
 # It runs on request only, once at a branch's end. This file names no host, address, registry or account: the clone
 # comes from the server's own URL, the registry and the two images from variables, the logins from secrets, the
@@ -21,12 +23,14 @@
 # follow the forge. When the forge's workflow changes, this copy is brought level by a pull request here that
 # changes the texts and the test's hashes together.
 #
-# What that text has done on a build host (2026-12-27, the forge's runs 6 to 9, recorded on forge issue 14): the
-# checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in its turn; the
-# holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with exit 1; a
-# cancel while the command ran, which left nothing behind; and the last step's `NO mark` paths. NEVER YET RUN ON A
-# HOST: posting a mark (a run of the default command). Nothing of this file's own (the image job's `tag` and
-# `build`, the two-job form) has run on a host.
+# What this file has done on a build host (2026-12-27; the runbook has each run). In the forge's runs 6 to 9, the
+# copied text: the checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in
+# its turn; the holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with
+# exit 1; a cancel while the command ran, which left nothing behind; and the last step's `NO mark` paths. In this
+# repository's Actions runs 10 to 12, the whole file: the image built and pushed, then found and not built again;
+# a wait for the lock that ran out, with nothing run and no mark; the command failing with the mark `failure`, and
+# passing with the mark `success`. Not yet seen on a host: a changed Dockerfile making a new tag, a cancel during
+# a build, and a host pulling the builder image it does not have.
 name: gate
 
 on:
@@ -223,7 +227,7 @@ jobs:
     steps:
       # This repository's own first step, before anything can fail: no result of an earlier run is in the job's
       # folder, so the last step can only ever read this run's. (Whether a runner ever reuses a job's folder is
-      # not known; the gate step removes the file too, but only once it starts.)
+      # still not known; the gate step removes the file too, but only once it starts.)
       - name: no earlier result
         run: |
           rm -f gate.result
@@ -246,10 +250,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           echo "gate: $SHA checked out"
 
-      # While gate.sh --host still exists, the check runs under the build host's own gate lock, which the runner
-      # mounts at /gate, so that this job and a gate.sh run never overlap on a host. The holder's record is one line
-      # in gate.sh's form, kept locked while the check runs and emptied afterwards. The command keeps the lock's
-      # descriptor: the lock lasts until the command's last process has ended, also when this step is killed.
+      # gate.sh --host runs on the same hosts (other projects' gates, and this one's fallback), so the check runs
+      # under the build host's own gate lock, which the runner mounts at /gate: this job and a gate.sh run never
+      # overlap on a host. The holder's record is one line in gate.sh's form, kept locked while the check runs and
+      # emptied afterwards. The command keeps the lock's descriptor: the lock lasts until the command's last
+      # process has ended, also when this step is killed.
       - name: gate
         env:
           GATE_CMD: ${{ inputs.command }}
@@ -323,8 +328,9 @@ jobs:
 
       # A dispatched run makes no mark on the commit by itself, so the job posts one: context `gate`, and only for
       # the workflow's default command that ran to its end. Any other command, or a command that never ran (the lock
-      # wait ended, the checkout failed, the run was cancelled), gets NO mark, and the log says so. Whether the job's
-      # token may post a status is not settled: a refusal is printed plainly and does not change the job's result.
+      # wait ended, the checkout failed, the run was cancelled), gets NO mark, and the log says so. The job's token
+      # may post a status (Actions runs 11 and 12, 2026-12-27); a refusal is still printed plainly and does not
+      # change the job's result.
       - name: commit status
         if: always()
         env:

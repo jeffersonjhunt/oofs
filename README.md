@@ -39,8 +39,8 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`cmd/`](cmd/) | `mkfs.oofs`, `fsck.oofs` and `oofs` (`oofs.c`; with `vol.c`, paths and names on a volume; `osg.c`, pack and unpack; `bundle.c`, the bundle check; `tool.h` between them) |
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
 | [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping; `single.c` for OO-Single, the manifest and the bundle check), the model test (`model.c`), the fuzzer (`fuzz.c`: damaged images and OO-Single files), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`; `test_oofs.py` for `oofs`, with an OO-Single writer of its own from the spec), the golden images (`golden/`: format version 1's new volume, and its catalog and files made by `golden.c`; version 0's three, kept as images every tool refuses and as the proof that version 1 changed only the version), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
-| [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
-| [`tools/builder/`](tools/builder/README.md) | the gate as a job on the fleet's Actions runner: the image `tools/check.sh` runs in there ([`Dockerfile`](tools/builder/Dockerfile)) and the runbook; the workflow is [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) |
+| [`tools/check.sh`](tools/check.sh) | the gate's command: both builds, every test that needs no Docker and no FUSE, the tables and the registry |
+| [`tools/builder/`](tools/builder/README.md) | the gate, a job on the fleet's Actions runner: the image `tools/check.sh` runs in there ([`Dockerfile`](tools/builder/Dockerfile)) and the runbook; the workflow is [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) |
 | [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx, real workloads, extended attributes and `oofs`'s OO-Single round trip; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
 ```sh
@@ -59,7 +59,7 @@ A plain `Makefile` (a C library, three tools and test binaries need nothing CMak
 (`cc`, gcc here):
 
 ```sh
-tools/check.sh      # the gate: both builds, every test, the tables and registry, the object sizes (seconds)
+tools/check.sh      # the gate's command: both builds, every test, the tables and registry, the object sizes (seconds)
 tools/check.sh --long   # and the model test and the power-cut harness at length, and 10 minutes of fuzzing
 tools/fuse-check.sh     # oofs-fuse's tests, in Docker (minutes): see "Mounting on Linux"
 make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
@@ -72,15 +72,18 @@ Every file compiles with `-std=c99 -Wall -Wextra -Werror -pedantic`, and the lib
 whose object sizes `check.sh` prints, and `build/san` with the address and undefined behaviour sanitizers, which
 runs every test again.
 
-**The gate, at a branch's end, is `tools/check.sh` run by the fleet's gate tool** on one of the project's build
-hosts: `gate.sh --host any LOG tools/check.sh`, from the branch's worktree. There is a second way, which is a try
-and not the gate until [AGENTS.md](AGENTS.md) says otherwise: a job on the fleet's Actions runner, started on
-request for a pushed commit. [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) runs `tools/check.sh` on a
-fresh clone, in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile) (pinned: the base by
-digest, the packages by a snapshot of Debian's archive), and marks the commit. The
-[runbook](tools/builder/README.md) lists what has to exist before the first run, the checks that compare the two
-ways, and the undo; nothing of it has run on the runner yet. Both need the project's own hosts: anywhere else, run
-`tools/check.sh` itself.
+**The gate, at a branch's end, is `tools/check.sh` run as a job on the fleet's Actions runner,** started on
+request for a pushed commit: `forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)"`, then
+`forge.py gate wait oofs <run> --limit <seconds>` (the sdlc skill's `forge.py`). [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml)
+runs `tools/check.sh` on a fresh clone, in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile)
+(pinned: the base by digest, the packages by a snapshot of Debian's archive), and puts the mark `gate` on the
+commit, which is the gate's record. On 2026-12-27 that took 45 seconds on the runner, and 60 from the request to
+the mark; a wait for a busy build host comes on top. When the runner is out of reach, the fallback is the fleet's
+gate tool on one of the project's build hosts: `gate.sh --host any LOG tools/check.sh`, from the branch's
+worktree. `tools/fuse-check.sh` needs Docker and `/dev/fuse`, which a job on the runner does not have, so it is
+always run by the gate tool. [AGENTS.md](AGENTS.md) has the rules and the exit codes; the
+[runbook](tools/builder/README.md) has what a run needs, what the trial showed, what is still to prove, and the
+undo. All of these need the project's own hosts: anywhere else, run `tools/check.sh` itself.
 
 ```sh
 build/rel/mkfs.oofs -s 64M -L Work work.oofs   # a 64 MiB volume in a new image file
@@ -304,9 +307,9 @@ on standard input as a tar (with a git bundle of `HEAD`), not by a bind mount, s
 here.
 
 ```sh
-tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads
+tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads, xattrs, single
 tools/fuse-check.sh --long           # fsx at a million operations a run
-tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs
+tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 ```
 
 - **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read

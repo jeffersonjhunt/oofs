@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The gate on the fleet's Actions runner: .gitea/workflows/gate.yaml and tools/builder/Dockerfile.
+"""This repository's gate, a job on the fleet's Actions runner: .gitea/workflows/gate.yaml and
+tools/builder/Dockerfile.
 
 Nothing here reaches a host, a Docker daemon, a registry or the forge. The workflow is read as text, and its steps
 are run as the runner runs them (a POSIX sh, and bash), against temporary folders: a real lock, a `docker` that
@@ -15,7 +16,9 @@ What is held:
 - the image's tag is the Dockerfile's SHA-256 and changes when the file does; the image is built only when the
   registry has none, under the host's gate lock, and no login is left behind: when a step fails, and when it is
   signalled;
-- the Dockerfile: one base by digest, nothing copied or mounted in, every package from one moment of the archive.
+- the Dockerfile: one base by digest, nothing copied or mounted in, every package from one moment of the archive;
+- the documents say one thing of the gate: AGENTS.md names the run on the runner, with the workflow's own default
+  command, and none of them still calls that run a try.
 
     python3 -I tests/test_gate.py             on a developer's machine: a part whose tool is missing is skipped, and named
     python3 -I tests/test_gate.py --strict    in tools/check.sh: a missing tool is a failure
@@ -53,12 +56,13 @@ SHELLS = {"sh": ["sh", "-e", "-c"], "bash": ["bash", "--noprofile", "--norc", "-
 # changes, nothing here notices; this copy is then brought level by a pull request here that changes the texts and
 # these values together (the runbook, "The copied steps").
 #
-# What that text has done on a build host (2026-12-27, the forge's runs 6 to 9, recorded on forge issue 14): the
-# checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in its turn; the
-# holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with exit 1; a
-# cancel while the command ran, which left nothing behind; the last step's `NO mark` paths. Never yet run on a
-# host: posting a mark. That repository's tests run these scripts against a held lock, a later waiter and the
-# wait's limit; here they only have to be the same text.
+# What that text has done on a build host (2026-12-27). In the forge's runs 6 to 9, recorded on forge issue 14:
+# the checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in its turn;
+# the holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with exit 1; a
+# cancel while the command ran, which left nothing behind; the last step's `NO mark` paths. In this repository's
+# Actions runs 11 and 12, recorded on issue 13: posting a mark, `failure` and `success`. That repository's tests
+# run these scripts against a held lock, a later waiter and the wait's limit; here they only have to be the same
+# text.
 PROVEN = {
     "checkout": "7a52f1024e922fb2d3392ff5f91946048765d62cc41588cd1217a02f9913cc99",
     "gate": "2aaea2cbf351f541678d7e2adb548c402dfe18b9a666b4ed6818ccc7e0f2c701",
@@ -225,7 +229,7 @@ def private(text, dotted=True, urls=()):
 
 
 def said_of_the_gate():
-    """What AGENTS.md and README.md say of the gate on the runner: the parts this test reads. Missing, a failure."""
+    """What AGENTS.md and README.md say of the gate: the parts this test reads. Missing, a failure."""
     out = {}
     m = re.search(r"^- \*\*The gate is .*?(?=^- \*\*|^## )", read(AGENTS), re.M | re.S)
     out["AGENTS.md, the gate"] = m.group(0) if m else None
@@ -260,6 +264,30 @@ def test_nothing_private():
         check(text is not None, f"{name}: not found, so it was not read")
         found = private(text or "", urls=("http://snapshot.debian.org/",) if name == "the Dockerfile" else ())
         check(not found, f"{name} names something private: {found}")
+
+
+# ---- which run is the gate ----
+
+def test_the_documents_name_one_gate():
+    """AGENTS.md is what makes a run the gate (a project's gate is what its instructions file says it is), so its
+    gate line has to name the run this workflow gives: the runner, started and followed with forge.py, the
+    workflow's own default command, the mark. And no document still says what was true during the trial."""
+    said = said_of_the_gate()
+    agents = " ".join((said["AGENTS.md, the gate"] or "").split())
+    check(agents.startswith("- **The gate is a run of the workflow's default command on the fleet's Actions runner"),
+          "AGENTS.md's gate line does not say the gate is a run on the runner")
+    for words in ('forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)"', "forge.py gate wait oofs <run> --limit",
+                  f"its default command is `{DEFAULT_CMD}`", "the mark `gate`", f"gate.sh --host any LOG {DEFAULT_CMD}"):
+        check(words in agents, f"AGENTS.md's gate line does not have: {words}")
+    readme = " ".join((said["README.md, the gate"] or "").split())
+    check("on the fleet's Actions runner" in readme and "forge.py gate start oofs" in readme and "the fallback" in readme,
+          "README.md's paragraph of the gate does not name the runner, how a run is started, and the fallback")
+    stale = ("until the owner says otherwise", "second opinion", "is a try, not", "a try until", "a try and not the gate until",
+             "never yet run", "not the gate of record")
+    for name, text in (("AGENTS.md", read(AGENTS)), ("README.md", read(README)), ("the runbook", read(RUNBOOK)),
+                       ("the workflow", WF_TEXT)):
+        found = [w for w in stale if w in " ".join(text.lower().split())]
+        check(not found, f"{name} still says of the runner what was true before it was the gate: {found}")
 
 
 # ---- the workflow's shape ----
@@ -728,7 +756,7 @@ def main():
     if strict:
         missing = [t for t in ("sh", "bash", "git", "flock", "sha256sum") if not shutil.which(t)]
         check(not missing, f"with --strict every tool has to be here: no {', '.join(missing)}")
-    tests = [test_shape, test_nothing_private, test_copied_steps_are_the_forges_text, test_no_earlier_result, test_the_mark,
+    tests = [test_shape, test_nothing_private, test_the_documents_name_one_gate, test_copied_steps_are_the_forges_text, test_no_earlier_result, test_the_mark,
              test_the_tag_and_the_registrys_answer, test_a_signal_to_the_tag_step_leaves_no_login,
              test_the_build_under_the_hosts_lock, test_the_dockerfile]
     for t in tests:
