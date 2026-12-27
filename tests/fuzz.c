@@ -71,6 +71,9 @@ static unsigned long iter, findings, n_clean, n_ro, n_rw, n_fixed, n_osg, n_osg_
 static volatile sig_atomic_t alarm_iter;
 static int verbose;
 
+/* One draw to a call or an assignment, the others first into variables: the order in which C evaluates a call's
+ * arguments, or an assignment's two sides, is the compiler's (gcc's differs between x86_64 and arm64), and a seed
+ * must give one sequence everywhere. */
 static uint32_t rnd(uint32_t n)
 {
     rng ^= rng >> 12;
@@ -378,8 +381,10 @@ static void mutate(const struct seed *s, uint8_t *img)
         where = where / s->N * s->N;
         if (where + s->N <= size && rnd(2))
             oofs_put16le(img + where + 10, (uint16_t)rnd(40));
-        else if (where + s->N <= size)
-            oofs_put16le(img + where + s->N - 2 - 2 * rnd(12), (uint16_t)rnd(s->N));
+        else if (where + s->N <= size) {
+            x = rnd(12);                                    /* one draw at a time: see rnd() */
+            oofs_put16le(img + where + s->N - 2 - 2 * x, (uint16_t)rnd(s->N));
+        }
         break;
     }
     if (header && rnd(5)) {                                 /* the CRC made good, so the damage goes deeper */
@@ -394,10 +399,13 @@ static void read_file(uint32_t id)
 {
     static uint8_t b[70000];
     struct oofs_file f;
-    uint32_t got;
+    uint32_t got, off, len;
 
-    if (oofs_open(&v, id, &f) == OOFS_OK)
-        oofs_read(&v, &f, rnd(2) ? 0 : rnd(f.length + 1), b, 1 + rnd(sizeof b - 1), &got);
+    if (oofs_open(&v, id, &f) == OOFS_OK) {
+        off = rnd(2) ? 0 : rnd(f.length + 1);
+        len = 1 + rnd(sizeof b - 1);
+        oofs_read(&v, &f, off, b, len, &got);
+    }
 }
 
 /* id's items, listed and each read. */
@@ -455,8 +463,10 @@ static int changes(int strict)
 
     for (i = 0; i < 10; i++) {
         struct oofs_file f;
-        uint32_t done, id = rnd(2) ? 16 + rnd(40) : 16 + rnd(200);
-        n = mkname(name, 1000 + rnd(50), (uint16_t)(1 + rnd(rnd(4) ? 20 : 250)));
+        uint32_t done, off, len, to, id = rnd(2) ? 16 + rnd(40) : 16 + rnd(200);
+        uint32_t at = 1000 + rnd(50);
+
+        n = mkname(name, at, (uint16_t)(1 + rnd(rnd(4) ? 20 : 250)));
         if (rnd(5) == 0) {
             /* an item set or removed (on the root, now and then) */
             const uint8_t *tag = (const uint8_t *)TAGS[rnd(5)];
@@ -476,13 +486,17 @@ static int changes(int strict)
             if (!err) {
                 switch (rnd(4)) {
                 case 0:
-                    err = oofs_write(&v, &f, rnd(2) ? f.length : rnd(f.length + 9000), data, rnd(sizeof data), &done);
+                    off = rnd(2) ? f.length : rnd(f.length + 9000);
+                    len = rnd(sizeof data);
+                    err = oofs_write(&v, &f, off, data, len, &done);
                     break;
                 case 1:
                     err = oofs_truncate(&v, &f, rnd(2) ? rnd(f.length + 1) : f.length + rnd(20000));
                     break;
                 default:
-                    err = oofs_read(&v, &f, rnd(f.length + 1), data, rnd(sizeof data), &done);
+                    off = rnd(f.length + 1);
+                    len = rnd(sizeof data);
+                    err = oofs_read(&v, &f, off, data, len, &done);
                     break;
                 }
             }
@@ -495,12 +509,14 @@ static int changes(int strict)
         switch (rnd(4)) {
         case 0:
         case 1:
-            err = oofs_create(&v, rnd(3) ? OOFS_ID_ROOT : 16 + rnd(20), name, n,
-                              rnd(2) ? OOFS_KIND_FILE : OOFS_KIND_FOLDER, &e);
+            to = rnd(3) ? OOFS_ID_ROOT : 16 + rnd(20);
+            err = oofs_create(&v, to, name, n, rnd(2) ? OOFS_KIND_FILE : OOFS_KIND_FOLDER, &e);
             break;
         case 2:
-            err = oofs_rename(&v, OOFS_ID_ROOT, name, n, rnd(2) ? OOFS_ID_ROOT : 16 + rnd(20), other,
-                              mkname(other, 2000 + rnd(50), (uint16_t)(1 + rnd(30))));
+            to = rnd(2) ? OOFS_ID_ROOT : 16 + rnd(20);
+            at = 2000 + rnd(50);
+            len = 1 + rnd(30);
+            err = oofs_rename(&v, OOFS_ID_ROOT, name, n, to, other, mkname(other, at, (uint16_t)len));
             break;
         default:
             err = oofs_remove(&v, rnd(2) ? OOFS_ID_ROOT : 16 + rnd(20), name, n);
@@ -712,12 +728,16 @@ static void mutate_osg(struct blob *a)
             hits[nh++] = off;
     switch (rnd(9)) {
     case 0:
-        if (a->len)
-            a->p[rnd(a->len)] ^= (uint8_t)(1u << rnd(8));
+        if (a->len) {
+            off = rnd(a->len);
+            a->p[off] ^= (uint8_t)(1u << rnd(8));
+        }
         break;
     case 1:
-        if (a->len)
-            a->p[rnd(a->len)] = (uint8_t)rnd(256);
+        if (a->len) {
+            off = rnd(a->len);
+            a->p[off] = (uint8_t)rnd(256);
+        }
         break;
     case 2: case 3:                     /* a footer's field: version, flags, the lengths, the CRCs */
         if (nh && (off = hits[rnd(nh)]) + 32 <= a->len) {

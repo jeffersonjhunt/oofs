@@ -552,7 +552,8 @@ static int op_run(struct oofs *v, const struct snap *s, int type, struct op *o)
             return -1;
         e.flags ^= OOFS_FL_HIDDEN;
         memcpy(e.type, rnd(2) ? "TEXT" : "mydb", 4);
-        e.finder[rnd(32)] ^= (uint8_t)(1 + rnd(255));
+        k = rnd(32);                    /* one draw at a time: an assignment's sides are in the compiler's order */
+        e.finder[k] ^= (uint8_t)(1 + rnd(255));
         err = oofs_set(v, x->id, OOFS_SET_FLAGS | OOFS_SET_TYPE | OOFS_SET_FINDER, &e);
         break;
     case O_SYNC:
