@@ -40,6 +40,7 @@ owner has decided and what is proposed. The byte-level spec here follows it.
 | [`fuse/`](fuse/) | `oofs-fuse` (`oofs_fuse.c`, libfuse 3's low-level interface) and what it turns between Linux's terms and the volume's (`fmap.c`: names, errors, dates, modes; no libfuse, so tested without FUSE) |
 | [`tests/`](tests/) | the unit tests (`unit.c`; `btree.c` for the nodes, the B-tree and the catalog; `files.c` for streams and files; `meta.c` for metadata: items, types, flags, dates and counters; `log.c` for the intent log; `fmap.c` for `oofs-fuse`'s mapping; `single.c` for OO-Single, the manifest and the bundle check), the model test (`model.c`), the fuzzer (`fuzz.c`: damaged images and OO-Single files), the power-cut harness (`crash.c`), the tool tests (`test_tools.py`; `test_oofs.py` for `oofs`, with an OO-Single writer of its own from the spec), the golden images (`golden/`: format version 1's new volume, and its catalog and files made by `golden.c`; version 0's three, kept as images every tool refuses and as the proof that version 1 changed only the version), and through FUSE: the smoke test (`test_fuse.py`) and pjdfstest's expected failures (`pjdfstest-expected.txt`, checked by `pjdfstest_check.py`) |
 | [`tools/check.sh`](tools/check.sh) | the repository's quick gate, with no Docker |
+| [`tools/builder/`](tools/builder/README.md) | the gate as a job on the fleet's Actions runner: the image `tools/check.sh` runs in there ([`Dockerfile`](tools/builder/Dockerfile)) and the runbook; the workflow is [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) |
 | [`tools/fuse-check.sh`](tools/fuse-check.sh) | `oofs-fuse`'s tests in a container ([below](#the-docker-route)): the smoke test, pjdfstest, fsx, real workloads, extended attributes and `oofs`'s OO-Single round trip; [`tools/fuse-tests.sh`](tools/fuse-tests.sh) is what runs inside, from [`tools/docker/Dockerfile`](tools/docker/Dockerfile)'s image |
 
 ```sh
@@ -70,6 +71,16 @@ Every file compiles with `-std=c99 -Wall -Wextra -Werror -pedantic`, and the lib
 `-Wstack-usage=256` as well (the rule of a small stack). `make` builds the library twice: `build/rel` at `-Os`,
 whose object sizes `check.sh` prints, and `build/san` with the address and undefined behaviour sanitizers, which
 runs every test again.
+
+**The gate, at a branch's end, is `tools/check.sh` run by the fleet's gate tool** on one of the project's build
+hosts: `gate.sh --host any LOG tools/check.sh`, from the branch's worktree. There is a second way, which is a try
+and not the gate until [AGENTS.md](AGENTS.md) says otherwise: a job on the fleet's Actions runner, started on
+request for a pushed commit. [`.gitea/workflows/gate.yaml`](.gitea/workflows/gate.yaml) runs `tools/check.sh` on a
+fresh clone, in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile) (pinned: the base by
+digest, the packages by a snapshot of Debian's archive), and marks the commit. The
+[runbook](tools/builder/README.md) lists what has to exist before the first run, the checks that compare the two
+ways, and the undo; nothing of it has run on the runner yet. Both need the project's own hosts: anywhere else, run
+`tools/check.sh` itself.
 
 ```sh
 build/rel/mkfs.oofs -s 64M -L Work work.oofs   # a 64 MiB volume in a new image file
