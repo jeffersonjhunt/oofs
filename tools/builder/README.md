@@ -1,76 +1,42 @@
 # The gate on the fleet's Actions runner: the runbook
 
-**A run of this workflow's default command is this repository's gate, and the mark `gate` it puts on the commit
-is the gate's record** (the owner, 2026-12-27; issue 17). A project's gate is what its instructions file says it
-is, and [AGENTS.md](../../AGENTS.md) says this, with the commands and the exit codes an agent acts on. The fleet's
-gate tool, `gate.sh --host`, is the fallback for when the runner is out of reach, and is what runs
-`tools/fuse-check.sh`, which a job here cannot.
+This repository can run its gate as a job on the fleet's Actions runner: `tools/check.sh` on a fresh clone of
+the dispatched commit, in the builder image this folder's Dockerfile describes, under the build host's gate lock.
+The files were written by the sdlc skill's `forge.py gate init` (gate scaffold 3).
 
-**The trial behind that** (2026-12-27, on the first build host; the record is issue 13's comments):
+**Until this repository's instructions file says its gate is on the runner, a run here is a try,** and the gate
+is what that file names today. "Moving the gate of record", below, is how that changes.
 
-| Actions run | Commit of `main` | What happened |
-|---|---|---|
-| 10 | `7e0c53c`, with the bug of issue 14 | the registry had no image: the `image` job waited 307 seconds for the host's gate lock, built the image and pushed it. The `gate` job waited its 1800 seconds in the lock's queue behind other projects' `gate.sh` runs and did not get the lock: nothing was run, and rightly no mark |
-| 11 | the same | the `image` job built nothing (the `build` step skipped). The `gate` job got the lock after 1643 seconds and ran `tools/check.sh`, which failed at the check in `tests/log.c` that issue 14 is about: `gate: exit 1`, and `commit status 'failure' posted` (HTTP 201) |
-| 12 | `8cc3383`, with issue 14's fix | nothing built; the lock was free; `check.sh: all passed in 45s`, `gate: exit 0`, `commit status 'success' posted` (HTTP 201). 60 seconds from the dispatch to the mark; `forge.py gate wait` ended with 0 |
-
-`gate.sh --host` gave the same result on the same code both times: the same failing check, then a pass.
-
-This page lists what has to exist for a run, the checks with what each showed, who can do what with the workflow,
-what is still to prove on a host, and the undo. When a point is settled, correct this page in the same pull
-request as the report.
-
-Addresses and names are not written here: this repository is mirrored publicly. They are "the registry" and "the
-build host"; the fleet's environment sheet has the values.
+Addresses and names are not written here: they are "the registry" and "the build host", and the fleet's
+environment sheet has the values.
 
 ## What is here
 
 | File | What |
 |---|---|
-| [`Dockerfile`](Dockerfile) | the builder image: what `tools/check.sh` and the workflow's steps need, nothing else |
-| [`../../.gitea/workflows/gate.yaml`](../../.gitea/workflows/gate.yaml) | the workflow: on request only, two jobs, no `uses:` |
-| [`../../tests/test_gate.py`](../../tests/test_gate.py) | holds both files and what this page may name, and runs the workflow's steps against stand-ins; part of `tools/check.sh` |
+| `tools/builder/Dockerfile` | the builder image: what the gate's command and the workflow's own steps need, nothing else. A starter: add what `tools/check.sh` needs |
+| `.gitea/workflows/gate.yaml` | the workflow: on request only, two jobs, no `uses:`. The scaffold's text; not edited by hand |
+| `tests/test_gate.py` | holds the workflow to the scaffold's text, and the Dockerfile and this page to naming no internal address. Run it with the project's other tests. The workflow's second line names it: if it moves, that line moves with it |
 
-**The workflow's two jobs:**
+- **`image`** runs in the fleet's tools image, with the build host's Docker socket (root on that host). It
+  makes a tag from what the image is built from (the Dockerfile's SHA-256 when that is the Dockerfile alone;
+  "What the image is built from", below), logs in to the registry with the push login and asks for
+  `ci/oofs-builder:<tag>` by pulling it. Only when the registry has none, it builds the image, on the
+  registry's copy of its base, under the build host's gate lock, and pushes it.
+- **`gate`** runs in that image, with no volume of its own: nothing is kept from one run to the next. The one
+  thing of the host it can be given is the Docker socket, and only when the project asked for it (`gate init
+  --docker`; "Docker in the gate job", below): without that it has no socket and no volume at all. A fresh
+  clone of exactly the dispatched commit; the wait for the build host's gate lock in the lock's own queue (30
+  minutes at most); the command; and the mark `gate` on the commit, only for the default command (with or
+  without args, below) and only when it ran to its end. Its container carries the six `gate.*` labels, so `gate.sh --ps` lists it beside the gate
+  tool's own runs.
 
-- **`image`** runs in the fleet's tools image, with the build host's Docker socket (root on that host: this job is
-  the only place the workflow asks for it). It checks out the dispatched commit, makes the tag from the
-  Dockerfile, logs in to the registry with the push login, and asks for `ci/oofs-builder:<tag>` by pulling it.
-  - The registry cannot be reached, or refuses the login: the step stops at the login. Nothing is asked and
-    nothing is built.
-  - The registry has the tag: the log says `image: the registry has ci/oofs-builder:<tag>, and it is on this host:
-    nothing is built`, the `build` step is skipped, and the job has not waited for anything.
-  - The pull fails after a good login: that is taken as "the registry has none", whatever the reason, and docker's
-    own words are in the log. The `build` step then takes the build host's gate lock (a build is load on the
-    host), exactly as the gate step does, builds the image from the Dockerfile alone and pushes it. If the pull
-    failed for another reason than a missing tag, this is a build that was not needed, and its push says what is
-    wrong.
-- **`gate`** runs in that image, with no socket and no volume: nothing is kept from one run to the next. Its
-  steps: remove any earlier `gate.result` from the job's folder; a fresh clone of exactly the dispatched commit;
-  the wait for the build host's gate lock in the lock's own queue, then the command; and the mark `gate` on the
-  commit, only for the default command (`tools/check.sh`) and only when it ran to its end.
+**Whoever can push a branch here and dispatch a run decides what the two jobs do on that branch:** the workflow
+is read at the dispatched ref. In the `image` job that is the build host's Docker socket and the registry's push
+login. A mark on a branch that changes the workflow or its test is read together with that change.
 
-## The copied steps
-
-The gate job's `checkout`, `gate` and `commit status`, the image job's `checkout`, and the script of the image
-job's `build` step are copies of the forge repository's workflow (forge: `.gitea/workflows/gate.yaml`, as last
-changed in its commit `cf02376`).
-
-- **What holds them:** `tests/test_gate.py` has the SHA-256 of each of those texts and fails when one differs. So
-  an edit to a copied step here is caught. **It does not follow the forge:** when the forge's workflow changes,
-  nothing here notices.
-- **When the forge's workflow changes,** this copy is brought level by a pull request here that changes the texts
-  and the test's hashes together. A change to one of these steps is made in the forge first, never only here.
-- **What that text has done on a build host** (2026-12-27):
-  - in the forge's runs 6 to 9 (the record is forge issue 14): the checkout; the wait in the lock's queue behind
-    other projects' `gate.sh` runs, and the lock got in its turn; the holder's record (a `gate.sh` run was
-    refused, naming the job); the command run, with exit 0 and with exit 1; a cancel while the command ran, which
-    left nothing behind; and the last step's `NO mark` paths;
-  - in this repository's runs 10 to 12 (the record is issue 13): the wait that ran out after 1800 seconds, with
-    nothing run and no mark; and **posting a mark**, which had never run anywhere: `failure` in run 11 and
-    `success` in run 12, each with HTTP 201. So the job's token may post one.
-- This repository's own parts ran in the same three runs: the two-job form, the image job's `tag` and `build`,
-  the gate job's first step, the builder image. What they did not show is under "To prove on a host".
+**As these files were written:** image files: none; the gate job's Docker socket: no;
+the gate job's time limit: 90 minutes. The workflow is what holds; `forge.py gate init --check` reads it.
 
 ## Who can do what with this workflow (accepted)
 
@@ -82,216 +48,259 @@ to find it out:
   the mark there: a mark on a branch that changes the workflow or `tests/test_gate.py` is read together with
   that change.
 - In the `image` job that is **the build host's Docker socket** (root on the host) **and the push login** for the
-  registry's project `ci`.
+  registry's project `ci`: the job logs in with it in a Docker config folder of its own, pulls the builder image
+  by its tag, and only when the registry has none builds it on the registry's copy of the base and pushes it.
 - In the `gate` job it is the job's own token, which is enough to **post a mark** on a commit of this repository
-  (runs 11 and 12 did).
+  (runs 11 and 12 did). The `gate` job has **no Docker socket**: the workflow is generated without `--docker`
+  (oofs issue 19), as the gate needs no Docker.
 - The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
-  every run the host's Docker socket.
+  every run the host's Docker socket (`tools/fuse-check.sh` still runs there: AGENTS.md).
 
-What could be avoided is: the image is found by **the Dockerfile's whole SHA-256** as its tag (64 hex digits), so
-no other file's image can share the tag by a shortened hash.
+What could be avoided is: the image is found by **the Dockerfile's whole SHA-256** as its tag (64 hex digits; no
+other file goes into the image, so the tag is that file's alone), so no other file's image can share the tag by a
+shortened hash.
 
 Two follow-ups for the registry's owners, **not done here**:
 
 1. **A rule that a tag in `ci` cannot be overwritten.** Until then, whoever holds the push login can replace the
    image behind a tag, and a later gate would run in it.
-2. **A copy of the Debian base in `ci`,** so that a build does not need Docker Hub (below).
+2. **A copy of the Debian base in `ci`,** so that a build does not need Docker Hub. Since gate scaffold 3 (oofs
+   issue 19) the build takes the base from the registry's `ci` only, with no fall-back to Docker Hub ("What the
+   image is built from", below), and the builds of runs 99 and 103 found it there: what is left is the
+   registry's owners keeping it there.
 
-## The builder image
+## The six settings
 
-- **What is in it:** Debian 13 (the slim base), gcc 14 with the address and undefined sanitizers' libraries, the
-  C library's headers, make, binutils, python3, git, CA certificates; from the base, sh, bash, coreutils and
-  util-linux's `flock` (which has `-w`). No FUSE, no Docker. 161 packages; about 146 MB to pull and 600 MB on disk
-  when it was built once on an arm64 machine (reported, not held by any test).
-- **Its tag** is the Dockerfile's SHA-256, all 64 hex digits. The file alone, not the folder: the image is built
-  from the file on docker's input, with no build context, so nothing else can reach the image, and this page can
-  change without a rebuild. Any change to the Dockerfile, a comment too, makes a new tag and one build. The
-  Dockerfile therefore has one `FROM` and no `COPY`, `ADD` or mount (the test holds that); if it ever must, the tag
-  has to cover what comes in.
-- **What a build fetches:** the base from Docker Hub, without a login, once for each build host and base digest;
-  the packages from Debian's snapshot archive, over HTTP. A build host that does not have the base yet and cannot
-  reach Docker Hub, or is over its limit for pulls without a login, fails the build.
-- **How far it is pinned:** the base by digest; every Debian package by the archive's state at one moment (the
-  Dockerfile's `SNAPSHOT`), which fixes each version, the dependencies included. Debian's own archive cannot do
-  that: it drops a version when a newer one comes. What is not pinned is the two services being reachable: without
-  one a build fails, it never falls back to other packages. The file has been built twice, once on an arm64
-  machine and once on the x86 build host (run 10): whether two builds on one architecture give the same layer
-  digest was not tried. The claim is the same packages, not the same bytes.
-- **The tag does not say an architecture.** All the build hosts are one architecture today. A host of another one
-  would find the tag in the registry and pull an image it cannot run.
-- **The registry keeps the three most recently pushed tags of a repository** (the forge's rule for the project
-  `ci`). An older tag can be gone when an old branch is tried again: the image job then builds it again, by itself.
+Two variables and four secrets, read by the workflow by name. **Four are the organization's, set once by an
+owner; two are this repository's** (the owner, 2026-12-28):
 
-## Nothing is kept between runs
+| Setting | Kind | Set where | What it holds |
+|---|---|---|---|
+| `CI_REGISTRY` | variable | the organization, once | the registry as docker names it: host and port, no scheme, no path, no slash at the end |
+| `CI_TOOLS_IMAGE` | variable | the organization, once | the full reference of the image the `image` job runs in, best with its digest |
+| `CI_PULL_USER` | secret | the organization, once | the name of the registry account that may only pull from the project `ci` |
+| `CI_PULL_TOKEN` | secret | the organization, once | that account's secret |
+| `CI_PUSH_USER` | secret | **this repository** | the name of the registry account that may pull and push in `ci` |
+| `CI_PUSH_TOKEN` | secret | **this repository** | that account's secret |
 
-- Every run is a fresh clone and a build from nothing, as the forge's workflow is. There is no cache volume: a
-  clone kept on the host would let one run change what a later run gates (the review of this workflow showed it,
-  and the owner had it removed, 2026-12-27).
-- What that costs: one shallow fetch of the commit, and the build. The build, both variants, took 11 seconds in
-  this image on a 16-core arm64 machine (2026-12-27, once). On the build host only the whole of `tools/check.sh`
-  was timed: 45 seconds, the build included (run 12).
-- `gate.sh --host` does keep the host's `build/` between runs (it leaves build folders out of its copy and never
-  deletes them there). The Makefile's dependencies do not cover a changed `Makefile`, a changed compiler or a
-  deleted source file, so a kept build can pass where a build from nothing fails. A difference between the two
-  ways on the same commit is worth reading with that in mind, and it is one reason the fallback is not the gate.
+- **Why the push pair is not the organization's.** An organization's secret goes to every job of every
+  repository of that owner, so whoever can push a workflow file to any of them can read it. An image's tag is
+  only its Dockerfile's hash: whoever holds a push login could write a tag first, and a later gate would run in
+  that image. So the push pair is set only on a repository that builds a builder image, as this one does.
+- **A builder image's tag can be replaced.** In `ci`, a repository named `*-builder`, as this one's is, is the
+  replaceable and pruned kind: a tag can be pushed again, and old tags are pruned. Only the hand-pushed images
+  there (the tools image, a base) are written once. So a tag says which Dockerfile, not who pushed the image.
+- **A repository's value overrides the organization's** of the same name. So a value set here by mistake hides
+  the shared one: set only the push pair here.
+- The agents' accounts are refused in both places: setting them is the owner's, or an agent's through the
+  secrets procedure on the owner's word. Look before asking: when another project of the organization already
+  gates on the runner, the four shared ones are there, and only the push pair is to set.
+- `GITEA_TOKEN` is not one to set: the forge gives each job its own.
 
-## What the tools image must contain
+**The tools image** is the fleet's, not this repository's. It needs `sh` with `sha256sum`, `cut`, `mktemp`, `tr`,
+`head`, `date`, `sed`, `mkdir`, `cp`, `dirname`; `git` with HTTPS; the `docker` command able to `login`, `pull`,
+`build` and `push` through the host's socket (a build plugin in a system-wide plugin folder: the steps set
+`DOCKER_CONFIG` to a folder of their own; the plugin is BuildKit's, which `--secret` and a build context of the
+step's own folder need); `flock` with `-w`; and a user that may use the socket. It must be on every build host
+or pullable with the pull login.
 
-The image job's image (`CI_TOOLS_IMAGE`) is the fleet's, not this repository's. It needs:
+## This project's tools go in this project's Dockerfile
 
-- `sh`, and the usual small tools the steps call: `sha256sum`, `cut`, `mktemp`, `tr`, `head`, `date`, `rm`;
-- `git`, with HTTPS (the checkout);
-- the `docker` command, able to `login`, `pull`, `build` and `push` through the host's socket. **If it builds
-  with the buildx plugin, the plugin has to be in one of docker's system-wide plugin folders**, not in the
-  user's Docker config folder: the steps set `DOCKER_CONFIG` to a folder of their own, and a plugin kept in the
-  user's folder is then not found;
-- `flock` with `-w` (util-linux's). With busybox's the build still works but waits for the lock by tries, which a
-  queue of `gate.sh` runs can starve (the log says which wait is in use);
-- a user that may use the Docker socket the runner mounts (root, or the socket's group).
+**A tool the gate's command needs is added to `tools/builder/Dockerfile`, by a pull request here.** Nothing is added to
+the fleet's gate tool, to its image or to a build host for one project's needs, and such a need is not filed
+against the fleet's repository: it is met in this file (the owner, 2026-12-28).
 
-It needs no Python, no compiler and no Node. The runner gives every job the host's CA bundle, so the image needs no
-certificates of its own.
+**Everything the gate needs is in this image, and a job gets what it asks for.** Three layers: the mirrored
+Debian base; this builder image (tools, toolchains, browsers, fixtures); the gate job, which runs in it.
 
-## What a run needs, in order
+**An outside download is pinned and made when the image is built, not in each run:** a version, a commit or a
+checksum the Dockerfile checks. No source is banned. What a job fetches at run time is the repository, its
+siblings from the forge, and files from the owner's assets site checked by checksum. A new URL or dotted name in
+the Dockerfile fails `tests/test_gate.py` until someone has looked at it and put it in that file's `URLS_HERE` or
+`SAYABLE_HERE`.
 
-All of it exists for the first build host (2026-12-27). The list stays for a second host, and for the undo.
+**The base comes from the registry's own copy.** The Dockerfile's `ARG BASE=` line holds the public reference by
+digest; the workflow's build gives `<the registry>/ci/<that text>` as `BASE`. There is no fall-back to Docker
+Hub: when the base is not in `ci`, the build fails with the registry's words (`not found`). A base gets into `ci`
+by the forge repository's `mirror-image.sh --base <the text after ARG BASE=>`, run by the CI coordinator: ask
+for it, by that text, before the first run and before a pull request that moves the base to a new digest.
 
-1. **The runner is deployed** on the first build host, with the label `build` (done 2026-12-27; the record is
-   forge issue 14). Its configuration allows a workflow to mount `/var/run/docker.sock`, and mounts the build
-   host's gate lock at `/gate` and the host's CA bundle into every job (read in the forge's files, not looked at
-   on the host for this page).
-2. **The registry has the project `ci`, a pull account and a push account for it** (done the same day, the same
-   record). The push account has pull and push on `ci`; the pull account, pull.
-3. **The tools image is in the registry** (or on every build host), with what the section above lists, and the pull
-   account can read it (done: the fleet's session image is the tools image, and run 10 logged in, pulled, built
-   and pushed with it). *Needs the owner's word if an image has to be pushed.*
-4. **Two variables**, on this repository or on the owner's account (done: they are on this repository. *The
-   owner's to set: the agents' accounts are refused there*):
+## What the image is built from
 
-   | Variable | What it holds |
-   |---|---|
-   | `CI_REGISTRY` | the registry as docker names it: host and port, no scheme, no path, no slash at the end |
-   | `CI_TOOLS_IMAGE` | the full reference of the tools image, best with its digest |
+The image's tag is made from everything the build reads, so a change to any of it is a new tag and one build,
+and nothing else can reach the image.
 
-5. **Four secrets**, in the same place (done. *The owner's to set, or an agent through the secrets procedure on
-   the owner's word*):
+- **The Dockerfile alone** (no `--image-file`, no `GATE_DATA`): the tag is the file's SHA-256 and the build has
+  no context, exactly as in gate scaffold 2. A repository that moved from scaffold 2 without a new option keeps
+  its tag, and nothing is rebuilt.
+- **Files of the repository** (a lock file, a pin file, a list of checksums): `forge.py gate init --image-file
+  PATH`, once for each. They are the build's whole context, under their own paths (`COPY <path> ...` in the
+  Dockerfile), and nothing else of the repository is. The tag covers the Dockerfile and each of them. A file
+  that is named and is not in the dispatched commit stops the `image` job before anything is asked or built,
+  and so does one that is a link or is under a folder that is a link (a link can lead out of the checkout, to
+  a file of the job's own): `gate init` and `tests/test_gate.py` refuse it too. To
+  add or drop one later, the workflow is written again (as in "Moving to a newer scaffold", below, with the
+  option added to the line `--check` prints).
+- **Private data** (a ROM, a licensed fixture; **never a secret**: those stay in the sealed store) comes from
+  the private bucket with a read-only key, in the image's build, and is baked into this image. Three more
+  settings, on this repository, set by the owner; a repository with none of them builds as above:
 
-   | Secret | What it holds |
-   |---|---|
-   | `CI_PULL_USER` | the name of the registry account that may only pull from `ci` |
-   | `CI_PULL_TOKEN` | that account's secret |
-   | `CI_PUSH_USER` | the name of the registry account that may pull and push in `ci` |
-   | `CI_PUSH_TOKEN` | that account's secret |
+  | Setting | Kind | What it holds |
+  |---|---|---|
+  | `GATE_DATA` | variable | where the data is, as this project's Dockerfile reads it. It names the bucket, an internal address, so it is in no file of the repository. The runner prints a step's variables in the job's log, which is internal to the forge; a project that wants it hidden has no option for that today |
+  | `CI_DATA_KEY_ID` | secret | the id of a key that may only read that data |
+  | `CI_DATA_KEY` | secret | that key's secret |
 
-   `GITEA_TOKEN` is not one to set: the forge gives each job its own.
-   - The pull login is used by the runner, to fetch the two jobs' images (`container.credentials`).
-   - The push login is used only inside the image job's two steps, in a Docker config folder made for the step.
-     The folder is removed when the step exits and when it is signalled; after a kill it goes with the job's
-     container, which is where it is. The secret reaches `docker login` on its input. The account's *name* is an
-     argument of that one command, inside the job's container.
-6. **For a build, the build host reaches two public services:** Docker Hub, for the base (without a login; once
-   for each host and base digest), and Debian's snapshot archive, over HTTP, for the packages. A run that finds
-   the image in the registry needs neither.
-7. **This workflow is on `main`** (done, at `7e0c53c`). Nothing runs because of a merge. A run for a branch reads
-   the workflow as that branch has it.
-8. **The run,** with the sdlc skill's `forge.py` (1.8.0 or later), from a worktree at the commit to run, after
-   the branch is pushed. A run of the default command marks the commit.
+  - **`GATE_DATA` is the switch.** Unset, none of the three reaches the build. Set with either secret
+    missing, the build is refused before anything is built.
+  - **The build is given the three as BuildKit secrets, never as build arguments:** they are files under
+    `/run/secrets/` for the one `RUN` that mounts them, and are in no layer, not in `docker history` and in
+    no argument of a command. The Dockerfile does the fetch itself, with a client it installed (pinned):
 
-       forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)"    # prints the run: its id, page, commit
-       forge.py gate wait oofs <run> --limit 1500                           # 0 passed, 1 ended and did not pass, 4 still going
-       forge.py gate show oofs <run> --tail 80                              # the run, its jobs and steps, the log's lines
-       forge.py gate cancel oofs <run>
+        RUN --mount=type=secret,id=CI_DATA_KEY_ID --mount=type=secret,id=CI_DATA_KEY --mount=type=secret,id=GATE_DATA \
+            <the fetch, reading the three files> > /dev/null 2>&1 || { echo "data: the fetch failed"; exit 1; }
 
-   - `--sha` makes the tool read the run back and refuse it when it is on another commit.
-   - `--cmd '<command>'` is the workflow's `command` input: such a run is a try and posts no mark. `--runner
-     build-1` names a host.
-   - A run can sit for many minutes before its command starts (one gate at a time on a build host): give `wait`
-     a limit and come back with `gate wait` again when it ends with 4. The run is not cancelled by that.
-   - **The wait for the host's lock is 30 minutes at most.** With eight waiters on the host, run 11 waited 27
-     minutes and run 10 did not get the lock at all: that run fails with nothing run and no mark, and is started
-     again. That was the hosts' load on the day, not a fault here; a longer limit or a second runner is the
-     owner's to weigh.
+  - **The fetch is quiet: no key reaches the log.** Its output goes nowhere, no `set -x`, and a
+    failure says one plain line. The three are never an `ARG` or an `ENV` (`tests/test_gate.py` holds that), never
+    echoed, and never written to a file that stays in the image. A key is given to the client through the
+    `RUN`'s environment or a file under `/run/secrets`, not as an argument. Check what was fetched against
+    checksums the repository holds (an image file).
+  - **A build with `GATE_DATA` is made with `--no-cache`.** Docker does not count a secret's content when
+    it asks whether it already has a step's result, so on a build host that built the earlier tag, the fetch
+    of a changed `GATE_DATA` would come from the cache and the old data would be pushed under the new tag.
+    Every such build fetches again, and takes the time of a whole build; a build without `GATE_DATA` uses
+    the cache as before.
+  - **The tag covers `GATE_DATA`'s text** (its SHA-256). **New data under the same
+    text is not seen:** the registry has the tag, and nothing is built. So the text carries a version word,
+    and new data means the text is changed.
+  - The data is then in the image, in the registry's project `ci`, for whoever may pull there.
 
-## The checks
+## Docker in the gate job
 
-Each is a run started as in step 8, then a look at the two jobs' logs (`gate show`, or the run's page). The last
-column is what the trial showed, 2026-12-27; "not run" means nobody has done that check on this repository.
+**A job that needs Docker asks for it:** `forge.py gate init --docker` writes the socket's two lines into the
+gate job (off by default; this repository: no). The runner gives the socket only to a workflow that
+names it.
 
-| # | Check | How | It should show | Seen |
-|---|---|---|---|---|
-| 1 | the first run builds the image and runs the command | the default command, on a commit of `main` | job `image`: `image: the registry gave no ci/oofs-builder:<tag> (docker's words are above)`, then in `build` the lock lines, docker's build and `image: ci/oofs-builder:<tag> was built and pushed`, `gate: exit 0`. Job `gate`: `gate: <sha> checked out`, check.sh's steps, then `gate: exit <n>` with check.sh's own status, and in the last step `commit status '<state>' posted` | over two runs: the build and the push in run 10, whose `gate` job did not get the lock; the command and the mark in run 11 |
-| 2 | the same commit both ways gives the same result | from a worktree at that commit: `gate.sh --host any LOG tools/check.sh`; and a run here | the same last line from check.sh and the same status (LOG's `exit <n>`, the job's `gate: exit <n>`); when it fails, at the same step. The seconds differ, and the table of object sizes may differ: the two run in different images with different compilers. If one fails where the other passes, that is the finding: the step that failed, and in which image | a failure at the same check (run 11, issue 14's bug) and a pass (run 12, after its fix) |
-| 3 | a second run reuses the image | start a run on the same commit again | job `image`: `the registry has ci/oofs-builder:<tag>, and it is on this host: nothing is built`; the `build` step is skipped; the job did not wait for the lock. Job `gate` clones and builds again from nothing: that is intended | runs 11 and 12 |
-| 4 | a changed Dockerfile makes a new tag and one build | on a branch, add a comment line to the Dockerfile and push; `gate start oofs --ref <branch> --sha ...`; then start it again | first: a tag that differs from check 1's, and one build; second: `nothing is built`. The registry now has two tags. Then `main` again: its tag, nothing built | not run |
-| 5 | a cancel during the build leaves no login behind | before: `sha256sum ~/.docker/config.json` on the build host. On a branch change the Dockerfile again, start a run, and `gate cancel` it while `build` runs | a minute later on the host: no job container in `docker ps -a` (the login was in a folder inside it, and went with it); the host's `~/.docker/config.json` has the same checksum; the gate lock is free (`flock -n <the gate folder>/gate.lock true` succeeds) once the build's last process has ended. The holder's record may still hold the job's line: nobody has it locked, so `gate.sh` ignores it. The commit has no mark. A run started afterwards builds the image | not run |
-| 6 | a try puts no mark | `--cmd 'git --version'` | `gate: exit 0`, and in the last step `NO mark ...: the command was not the workflow's default` | not run here; the forge's runs showed that step's `NO mark` paths |
-| 7 | the job and a `gate.sh --host` run exclude each other | start `gate.sh --host <name> LOG sleep 120`, then a run with `--cmd 'git --version' --runner build-1`; then the other way round (`--cmd 'sleep 120'`, then `gate.sh --host <name> --wait 15 LOG true`) | the job's log: `waiting up to 1800s for this host's gate lock, held by <gate.sh's record>`, `the wait is in the lock's own queue (flock -w)`, `got this host's gate lock after <n>s`; the other way round, `gate.sh`'s LOG names the job and ends `exit 2` | the job waiting behind `gate.sh` runs: runs 10 and 11. The other way round: not run here; the forge's runs showed it |
+- It is the build host's Docker, and root on that host: containers the command starts are the host's, beside
+  the job's, and are the command's to remove.
+- **The `docker` command is this image's to bring:** install it in the Dockerfile.
+- **A bind mount resolves on the build host, not in the job.** `-v "$PWD:/work"` names a path of the job's
+  container, which the host does not have: the container gets an empty folder. Give files to a container by
+  `docker cp`, on its input, in an image built from them (`docker build` sends its context from the job), or
+  in a named volume.
+- The job still runs with `privileged: false`, and the runner allows a workflow no other volume of the host.
 
-## To prove on a host
+## The gate job's time limit
 
-What the files rely on and nothing read beforehand could settle. A struck line is settled, with the date and the
-run that showed it (issue 13's comments are the record); the open ones follow.
+`forge.py gate init --timeout MINUTES` sets the gate job's `timeout-minutes`: 90 by default (this repository:
+90), 180 at most.
 
-**Settled:**
+- The wait for the build host's gate lock, up to 30 minutes, is inside it: with 90, the command has an hour
+  after a full wait.
+- **The runner's own limit for a job is 3 hours** (its default; the runner's configuration sets no other), and
+  it stops a job there whatever the workflow says. So more than 180 is refused.
+- **A gate over 90 minutes is better split into runs by `--args`** than given more time (the owner, 2026-12-28:
+  "I would hope we could get testing into chunks not longer than 90 minutes"): each run names its part, each
+  marks the commit and says its words, and a failure costs one part.
+- The `image` job has 60 minutes: up to 30 for the lock, the rest for a build.
 
-1. ~~The Docker socket is mounted when the workflow asks (`/var/run/docker.sock`), and the tools image's user may
-   use it.~~ 2026-12-27, run 10: the image job logged in, pulled, built and pushed through it.
-2. ~~The tools image has what "What the tools image must contain" lists.~~ 2026-12-27, run 10: the fleet's
-   session image is the tools image, and the image job's three steps ran in it.
-3. ~~The push login from the repository's secrets.~~ 2026-12-27, run 10: the login, and the push of the new
-   image.
-4. ~~`$GITHUB_OUTPUT` is set in a step, and what a step writes there is `steps.tag.outputs.tag` and
-   `steps.tag.outputs.build`, in a later step's `if:` and in the job's `outputs`.~~ 2026-12-27, runs 10 and 11:
-   the `build` step ran in one and was skipped in the other, and the gate job got the tag.
-5. ~~The `build` step's `if:` skips it when the registry has the image.~~ 2026-12-27, runs 11 and 12: `nothing
-   is built`, the step skipped, no wait for the lock.
-6. ~~An output of one job in the next job's `container.image` (`needs.image.outputs.tag`).~~ 2026-12-27, run 11:
-   the gate job ran in the image of that tag, on the same host.
-7. ~~A failed pull after a good login is taken as "the registry has none", and the build follows.~~ 2026-12-27,
-   run 10. Docker's words for the missing tag are in that run's log and were not copied to the record.
-8. ~~The sanitizer build's tests in a job's container on an x86 build host.~~ 2026-12-27, run 11: they ran, up to
-   the failing check that `gate.sh --host` finds too; run 12: all passed.
-9. ~~The job's token may post a commit status, and `job.status` in the last step is `success` or `failure`.~~
-   2026-12-27: `failure` in run 11, `success` in run 12, HTTP 201 both times.
-10. ~~A second run reuses the image.~~ 2026-12-27, runs 11 and 12.
-11. ~~The two ways agree on the same code.~~ 2026-12-27: on a failure (run 11 and `gate.sh --host`, the same
-    check) and on a pass (run 12 and `gate.sh --host`).
+## The first run
 
-**Still open.** None of these has been seen on a host:
+1. **The Dockerfile holds what the command needs.** Add the packages, and try the command in the image on your
+   own machine if you can build it there (the file builds as it is, from the public base).
+2. **The base is in the registry's `ci`** (above), the four shared settings are the organization's, and the
+   push pair is on this repository.
+3. **The files are on a branch and pushed.** A run reads the workflow from the dispatched ref, so the first
+   run can be on the branch of the pull request that adds these files: the workflow need not be on the default
+   branch to be dispatched through the API, which is what `forge.py gate start` uses. (Read in Gitea's source;
+   and seen on this forge with a workflow that differed between a branch and the default branch, the forge
+   repository's Actions run 30. Only the web page's list of workflows to start by hand comes from the default
+   branch.)
+4. **Start it,** with the sdlc skill's `forge.py`, from a worktree at the commit to run:
 
-1. **A changed Dockerfile makes a new tag and one build,** read at the branch that changed it (check 4). Every
-   run so far was on `main` with one Dockerfile.
-2. **A cancel during `docker build`** stops the build in the host's daemon, leaves no login behind, and the lock
-   is released when the last process ends (check 5).
-3. **A host pulls the private builder image it does not have,** with `container.credentials` filled from
-   secrets. There is one host so far, and on it the image job's own pull or build leaves the builder image
-   there, so the runner uses it without a pull. Whether the tools image was pulled with that login in the trial
-   or was on the host already is not in the record.
-4. **With two runners, the two jobs of a run may land on different hosts.** Nothing ties them. It works if 3
-   holds.
+       forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)"    # prints the run
+       forge.py gate wait oofs <run> --limit 1500        # 0 passed, 1 ended and did not pass, 4 still going
+       forge.py gate show oofs <run> --tail 80           # the run, its jobs and steps, the log's lines
 
-Smaller points the trial did not show either:
+   - The first run finds no image: the `image` job's log says `the registry gave no ci/oofs-builder:<tag>`,
+     waits for the build host's lock, builds and pushes. A build fetches the base from the registry's `ci` and
+     the packages from Debian's snapshot archive; a host that does not reach the archive fails the build.
+   - Then the `gate` job: `gate: <sha> checked out`, the command's output, `gate: exit <n>`, and in the last
+     step `commit status '<state>' posted`.
+   - A run can wait many minutes for the host's lock (one gate at a time on a build host). When the wait runs
+     out, nothing was run and there is no mark: start it again.
+5. **Start it once more on the same commit:** `the registry has ci/oofs-builder:<tag> ... nothing is built`,
+   and the `build` step is skipped. Any later change to the Dockerfile, a comment too, makes a new tag and one
+   build; so does a change to an image file or to `GATE_DATA`'s text.
+6. `forge.py gate start ... --cmd '<another command>'` is a try: it runs, and posts no mark.
 
-5. **`needs:`**: the gate job does not start when the image job fails or is cancelled. Then there is no mark and
-   no `NO mark` line either: the last step is the gate job's. (In every run so far the image job passed.)
-6. **The concurrency group** holds a second run for the same ref until both jobs of the first have ended.
-7. **Whether a runner ever reuses a job's folder.** The gate job's first step removes an earlier `gate.result`
-   either way.
-8. **`tools/check.sh --long` as the `command` input** (a try, no mark): not run on the runner, and not timed.
+## Naming what a run tests
+
+**Whoever starts a run picks what it tests, as at a desk, and passes it:**
+
+    forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)" --args '<words>'
+
+- The words are put after the default command: the job runs `tools/check.sh <words>`. It is still a gate
+  run: it marks the commit, and the mark's description ends in `, args: <words>` (cut to 140 characters in
+  all), so a reader sees what was run. `gate show` and `gate wait` give the words as `args`.
+- With no `--args` the command decides by itself: normally, everything.
+- **The job cannot work out "what changed", and need not.** Its clone is one commit: no history, no
+  `origin/main`, no other branch. Work that out in your worktree, where the history is, and pass the result.
+- The words are letters, digits, `. _ - / , = : +` and spaces. Anything else is refused, by `gate start` before
+  the dispatch and again by the job (a run can be started from the web page): nothing runs, and there is no
+  mark. `--args` with `--cmd` is refused the same way: a command of its own holds its own words.
+- **A job runs as root, in a clone that is nothing but that commit.** A test that leans on what surrounds a
+  desk's clone (a remote, `origin/main`, another worktree, a user that is not root) fails there: make it
+  stand on the commit alone, or have the command step down from root.
+
+`gate.sh --ps` (the fleet's gate tool) lists what runs on the build hosts now, these jobs included.
+
+## Moving the gate of record
+
+A project's gate is what its instructions file says it is. Moving it here is the owner's decision, and one pull
+request:
+
+1. **Three green runs beside the old gate.** On three commits, run the gate the instructions file names today
+   and a run here (the default command, no `--cmd`). Each pair agrees: the same result, and when one fails, the
+   same step. Write the three runs' numbers and commits on the issue. A pair that disagrees is the finding:
+   which step, in which image.
+2. **The instructions file names the runner as the gate of record,** with how a run is started and followed
+   (`forge.py gate start` and `gate wait`, and their exit codes), and that the mark `gate` on the commit is the
+   record. There is no fallback to the fleet's gate tool: when the runner is out of reach, the gate waits for
+   it. Say there, too, what stays off the runner: a gate that needs a device or the screen, an Apple build.
+   A measurement is a run with `--cmd`, which leaves no mark.
+3. **Both in the same pull request,** with the three runs quoted. The owner's merge is the decision.
+
+**The way back** is the same line changed back to the earlier gate, by a pull request. The workflow can stay: its
+runs are tries again.
+
+## Keeping it level with the scaffold
+
+`forge.py gate init --check`, in this repository, compares the workflow and its test with the installed sdlc
+skill's scaffold and changes nothing: current (exit 0), behind (exit 1: a newer scaffold is installed), or
+hand-edited (exit 3: the text differs from this version's, or one of this project's own values is one `gate init`
+would not write). This project's own values are the default command, the Dockerfile's path, the image's name,
+the test's path, the image files, the gate job's time limit and the Docker socket's two lines. The workflow's steps are the forge repository's and
+are changed there first; a change arrives here as a new scaffold version, by a pull request that replaces the
+workflow and the test. The Dockerfile and this page are the project's own from the first day.
+
+**Moving to a newer scaffold** (`behind`): `gate init` never overwrites, so the two files are written in an
+empty scratch repository and copied over. `--check` prints the `gate init` line with this repository's values:
+
+    d=$(mktemp -d) && git init -q "$d" && (cd "$d" && <that line>)
+    cp "$d/.gitea/workflows/gate.yaml" .gitea/workflows/gate.yaml && cp "$d/tests/test_gate.py" tests/test_gate.py
+    git diff tests/test_gate.py      # put the lines of "this project's own" back, then: forge.py gate init --check
+
+One pull request, gated as any other. This page stays as it is: bring it level by hand where the new version
+changed what it says (the scaffold's change log says what is new).
 
 ## Undoing it
 
-In this order:
-
-1. **the gate goes back to the fleet's gate tool:** AGENTS.md's gate line is changed to `gate.sh --host any LOG
-   tools/check.sh` (the owner's decision, as moving it here was), with the README's paragraph. This step alone
-   undoes the gate of record and leaves the workflow as a try;
+1. the instructions file's gate line goes back to the earlier gate (the owner's decision);
 2. cancel any run (`forge.py gate cancel oofs <run>`);
-3. remove the workflow from `main` by a pull request: without the workflow on `main` nothing can be dispatched;
-4. the owner deletes the two variables and the four secrets, unless another repository's workflow uses them;
-5. on each build host: `docker image rm` of the `ci/oofs-builder` tags there. Nothing else of this workflow is on
-   a host;
-6. the owner deletes the repository `ci/oofs-builder` in the registry's portal.
-
-A mark that a run put on a commit stays; a later run replaces what the commit shows. The gate lock's two files
-are the fleet tool's and stay.
+3. remove the workflow by a pull request. That takes it off the web page's list; a branch that still has the
+   file can still be dispatched through the API (the workflow is read from the dispatched ref) until the branch
+   is gone or the push pair is;
+4. the owner deletes this repository's push pair. The four shared settings are the organization's and stay;
+5. the owner deletes the repository `ci/oofs-builder` in the registry; on each build host, `docker image rm`
+   of its tags. Nothing else of this workflow is on a host.

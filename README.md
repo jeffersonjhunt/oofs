@@ -78,12 +78,10 @@ request for a pushed commit: `forge.py gate start oofs --ref <branch> --sha "$(g
 runs `tools/check.sh` on a fresh clone, in an image built from [`tools/builder/Dockerfile`](tools/builder/Dockerfile)
 (pinned: the base by digest, the packages by a snapshot of Debian's archive), and puts the mark `gate` on the
 commit, which is the gate's record. On 2026-12-27 that took 45 seconds on the runner, and 60 from the request to
-the mark; a wait for a busy build host comes on top. When the runner is out of reach, the fallback is the fleet's
-gate tool on one of the project's build hosts: `gate.sh --host any LOG tools/check.sh`, from the branch's
-worktree. `tools/fuse-check.sh` needs Docker and `/dev/fuse`, which a job on the runner does not have, so it is
-always run by the gate tool. [AGENTS.md](AGENTS.md) has the rules and the exit codes; the
-[runbook](tools/builder/README.md) has what a run needs, what the trial showed, what is still to prove, and the
-undo. All of these need the project's own hosts: anywhere else, run `tools/check.sh` itself.
+the mark; a wait for a busy build host comes on top. When the runner is out of reach, the owner is told: there is
+no fallback. `tools/fuse-check.sh` needs Docker and a FUSE mount, which a job on the runner cannot have (oofs
+issue 19), so it is run by the fleet's gate tool on a build host. [AGENTS.md](AGENTS.md) has the rules and the exit codes; the
+[runbook](tools/builder/README.md) has what a run needs, the settings, and the undo. All of these need the project's own hosts: anywhere else, run `tools/check.sh` itself.
 
 ```sh
 build/rel/mkfs.oofs -s 64M -L Work work.oofs   # a 64 MiB volume in a new image file
