@@ -38,6 +38,37 @@ login. A mark on a branch that changes the workflow or its test is read together
 **As these files were written:** image files: none; the gate job's Docker socket: no;
 the gate job's time limit: 90 minutes. The workflow is what holds; `forge.py gate init --check` reads it.
 
+## Who can do what with this workflow (accepted)
+
+This comes with the agreed design and is not something this file can close. It is written here so that nobody has
+to find it out:
+
+- **The workflow is read at the dispatched ref.** Whoever can push a branch to this repository and dispatch a run
+  decides what the two jobs do on that branch. Now that the mark is the gate's record, that includes what puts
+  the mark there: a mark on a branch that changes the workflow or `tests/test_gate.py` is read together with
+  that change.
+- In the `image` job that is **the build host's Docker socket** (root on the host) **and the push login** for the
+  registry's project `ci`: the job logs in with it in a Docker config folder of its own, pulls the builder image
+  by its tag, and only when the registry has none builds it on the registry's copy of the base and pushes it.
+- In the `gate` job it is the job's own token, which is enough to **post a mark** on a commit of this repository
+  (runs 11 and 12 did). The `gate` job has **no Docker socket**: the workflow is generated without `--docker`
+  (oofs issue 19), as the gate needs no Docker.
+- The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
+  every run the host's Docker socket (`tools/fuse-check.sh` still runs there: AGENTS.md).
+
+What could be avoided is: the image is found by **the Dockerfile's whole SHA-256** as its tag (64 hex digits; no
+other file goes into the image, so the tag is that file's alone), so no other file's image can share the tag by a
+shortened hash.
+
+Two follow-ups for the registry's owners, **not done here**:
+
+1. **A rule that a tag in `ci` cannot be overwritten.** Until then, whoever holds the push login can replace the
+   image behind a tag, and a later gate would run in it.
+2. **A copy of the Debian base in `ci`,** so that a build does not need Docker Hub. Since gate scaffold 3 (oofs
+   issue 19) the build takes the base from the registry's `ci` only, with no fall-back to Docker Hub ("What the
+   image is built from", below), and the builds of runs 99 and 103 found it there: what is left is the
+   registry's owners keeping it there.
+
 ## The six settings
 
 Two variables and four secrets, read by the workflow by name. **Four are the organization's, set once by an
