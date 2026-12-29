@@ -340,8 +340,6 @@ jobs:
       # is root on that host. The docker command itself is the builder image's to bring. A bind mount the command
       # asks for is read on the build host, not in this job's container: the job's files are not there. Without
       # the two lines the job has no socket.
-      volumes:
-        - /var/run/docker.sock:/var/run/docker.sock
       # Labels on the job's container, so that a build host can say which project, branch and commit a running gate
       # belongs to (`docker ps --filter label=gate.project`). The names and meanings are those the fleet's gate tool
       # puts on its own containers: gate.project, gate.branch, gate.who, gate.from. New here: gate.sha, the FULL

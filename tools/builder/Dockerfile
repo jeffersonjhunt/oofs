@@ -1,16 +1,13 @@
 # The image the gate runs in on the fleet's Actions runner (.gitea/workflows/gate.yaml; the runbook is README.md,
-# beside this file). It began as the sdlc skill's `forge.py gate init` starter (gate scaffold 3, with --docker);
-# what follows the starter's list is oofs's.
+# beside this file). It began as the sdlc skill's `forge.py gate init` starter (gate scaffold 3); what follows the
+# starter's list is oofs's.
 #
 # WHAT OOFS'S GATE NEEDS, and which step needs it:
 #   gcc, libc6-dev, make, binutils   tools/check.sh: the library and tools, twice (-Os, and with the address and
 #                                    undefined sanitizers, whose libraries come with gcc); ar and size
 #   python3                          the tool tests and the table checks (standard library only)
-#   docker-cli, docker-buildx        tools/fuse-check.sh (the gate's step `fuse`): it builds tools/docker/Dockerfile's
-#                                    image and runs oofs-fuse's tests in a container with /dev/fuse and SYS_ADMIN,
-#                                    on the build host's Docker (the job is given its socket: `gate init --docker`).
-#                                    The job's own container has no /dev/fuse and no CAP_SYS_ADMIN (oofs issue 19's
-#                                    probe), so the FUSE tests are not run in it
+# No FUSE and no Docker: oofs-fuse's tests are tools/fuse-check.sh's, in tools/docker/Dockerfile's image, on the
+# fleet's gate tool (AGENTS.md): a runner job cannot mount FUSE (oofs issue 19).
 #
 # WHAT A GATE IMAGE MUST CONTAIN, whatever else the project adds:
 #   git and CA certificates          the checkout
@@ -71,5 +68,5 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list \
     && apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=3 update \
     && apt-get install -y --no-install-recommends \
         git ca-certificates python3 \
-        gcc libc6-dev make binutils docker-cli docker-buildx \
+        gcc libc6-dev make binutils \
     && rm -rf /var/lib/apt/lists/*

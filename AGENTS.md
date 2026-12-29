@@ -12,7 +12,7 @@ The rules across the OOCS repositories are in the oocs repository's AGENTS.md. T
   release.model: train
   roles.coordinator: claude-coord
   roles.builder: claude-builder
-  skill.min_version: 1.6.0
+  skill.min_version: 1.11.0
   setup.roles: coordinated
   setup.hub: oocs
   setup.model: none
@@ -44,7 +44,8 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   it is, and for this repository this line says it. The workflow is `.gitea/workflows/gate.yaml`; its default
   command is `tools/check.sh`, on a fresh clone of the commit, in this repository's builder image
   (`tools/builder/Dockerfile`), under the build host's gate lock. It is driven with the sdlc skill's `forge.py`
-  (1.8.0 or later, which is later than the least version this file asks for above).
+  (1.11.0 or later, the least version this file asks for above). The workflow is the sdlc gate scaffold 3's
+  text (`forge.py gate init --check` says whether it still is).
   - **Push the branch first:** the runner checks out the pushed commit, not the worktree. Then, from the
     worktree:
 
@@ -52,6 +53,8 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
         forge.py gate wait oofs <run> --limit <seconds>
 
     No `--cmd`. `--sha` makes the tool read the run back and refuse one that is on another commit.
+    `--args=--long` (with the `=`, as the word starts with a dash) puts `--long` after the default command: a
+    gate run too, and the mark says so.
   - **`gate start` ends with:** 0, started, and on that commit. 1, nothing is left running: the forge refused
     the dispatch, or the run was on another commit and was cancelled. 2, nothing was started: not configured,
     or the forge was not reached. 3, a run was or may have been started and could not be confirmed: look at it
@@ -69,30 +72,20 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
     replaces what the commit shows.
   - **A run with another command is a try and marks nothing** (`--cmd '<command>'`): its result is the run's
     own, in its log.
-  - **When the runner is out of reach** (the forge's Actions or the runner down, not a slow queue), the fallback
-    is the fleet's gate tool, installed with the sdlc skills: `gate.sh --host any LOG tools/check.sh`, from the
-    branch's worktree. It puts no mark on the commit: its record is LOG's last lines, quoted in the pull request
-    with the reason the runner was not used. It runs in another image with another compiler and keeps the
-    host's `build/` between runs, where the runner builds from nothing.
-  - **`tools/check.sh --long` can run on the runner as the workflow stands,** as another `command` input:
-    `forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)" --cmd 'tools/check.sh --long'`. It
-    needs nothing the builder image lacks. That run is a try: it marks nothing. So for a release the commit's
-    mark `gate` says only that the default command passed, and what shows `--long` passed is that run: its
-    number, `gate wait`'s 0 and the log's last line, quoted on the release's issue. It has not been run on the
-    runner yet, and not timed (after a full wait for the lock the job leaves the command about an hour). `gate.sh --host any LOG tools/check.sh --long`
-    does the same on the fallback's terms.
-  - **`tools/fuse-check.sh` cannot run on the runner as the workflow stands.** It builds an image and starts a
-    container with `/dev/fuse` and `CAP_SYS_ADMIN`; the gate job's container is the builder image, which has no
-    Docker, and the job is given no Docker socket and no device. It stays on the fleet's gate tool, which gives
-    a run the host's Docker: `gate.sh --host any LOG tools/fuse-check.sh`. No mark: LOG's last lines are its
-    record.
-  - **The runbook is `tools/builder/README.md`:** the workflow's two jobs, what has to exist for a run (done
-    for the first build host), the checks with what each showed in the trial (issue 13: Actions runs 10 to 12),
-    who can do what with the workflow, what is still to prove on a host, and the undo.
-  - `tests/test_gate.py` (part of `tools/check.sh`) holds the workflow and the Dockerfile. The workflow's
-    `checkout`, `gate` and `commit status` steps are copies of the forge repository's workflow, held equal to
-    its text at one commit: the test catches an edit here, and does not follow the forge. A change to those
-    steps is made in the forge first, then copied here with the test's hashes in one pull request.
+  - **There is no fallback:** when the runner is out of reach (the forge's Actions or the runner down, not a
+    slow queue), the owner is told, and the branch waits.
+  - **`tools/check.sh --long` runs on the runner** as a named run: `forge.py gate start oofs --ref <branch>
+    --sha "$(git rev-parse HEAD)" --args=--long`. It needs nothing the builder image lacks, and its mark says
+    `--long`. It has not been run on the runner yet, and not timed; a job's limit is 90 minutes.
+  - **`tools/fuse-check.sh` stays on the fleet's gate tool for now:** `gate.sh --host any LOG
+    tools/fuse-check.sh`, with no mark (LOG's last lines are its record). Runner jobs cannot mount FUSE (oofs
+    issue 19, Actions runs 98 and 99: no `/dev/fuse` in a job, and the mount refused with EACCES in a container
+    started with the device and `SYS_ADMIN`).
+  - **The runbook is `tools/builder/README.md`:** the scaffold's, for the workflow's two jobs, the settings, the
+    image, naming what a run tests, keeping level with the scaffold, and the undo.
+  - `tests/test_gate.py` (part of `tools/check.sh`) holds the workflow to the scaffold's text, and the
+    Dockerfile and the runbook to naming nothing private. A new scaffold comes with `forge.py gate init`, by
+    what `gate init --check` prints, in one pull request.
   - A change to the Dockerfile, a comment too, makes a new image tag and one build on the next dispatch.
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
