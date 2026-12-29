@@ -8,10 +8,10 @@
 #
 #   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
 #   tools/check.sh fuse       the same, then oofs-fuse's tests through the kernel: tools/fuse-check.sh (Docker and
-#                             /dev/fuse: on the runner, the build host's; oofs issue 21); with --long, its --long
-#                             (fsx at length)
-#   tools/check.sh fuse PART  only those parts of it: smoke, pjdfstest, fsx, workloads, xattrs, single, and cc65 (the
-#                             workloads with cc65 built on the volume, about an hour: oofs issues 23 and 25)
+#                             /dev/fuse: on the runner, the build host's; oofs issue 21)
+#   tools/check.sh fuse PART  only those parts of it: smoke, pjdfstest, fsx, workloads, xattrs, single; and the
+#                             release's parts, each a run of its own: cc65 (the workloads with cc65 built on the
+#                             volume) and fsx at length, fsx-small1, fsx-small2, fsx-flush and fsx-big (oofs issue 25)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
 #                             minutes of fuzzing (sanitizer build)
 set -eu
@@ -22,7 +22,7 @@ for word in "$@"; do
     case $word in
     --long) long=1 ;;
     fuse) fuse=1 ;;
-    smoke|pjdfstest|fsx|workloads|xattrs|single|cc65) parts="$parts $word" ;;
+    smoke|pjdfstest|fsx|workloads|xattrs|single|cc65|fsx-small1|fsx-small2|fsx-flush|fsx-big) parts="$parts $word" ;;
     *) echo "usage: tools/check.sh [--long] [fuse [PART ...]]" >&2; exit 2 ;;
     esac
 done
@@ -91,7 +91,7 @@ fi
 if [ "$fuse" = 1 ]; then
     step "oofs-fuse through the kernel: tools/fuse-check.sh (${parts# }$([ -n "$parts" ] || echo 'smoke, pjdfstest, fsx, workloads, xattrs, single'))"
     # $parts unquoted: the part names, each a word
-    if [ "$long" = 1 ]; then sh tools/fuse-check.sh --long $parts; else sh tools/fuse-check.sh $parts; fi
+    sh tools/fuse-check.sh $parts
 fi
 
 printf '\ncheck.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"

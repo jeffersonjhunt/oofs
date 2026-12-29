@@ -307,9 +307,9 @@ here.
 
 ```sh
 tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads, xattrs, single
-tools/fuse-check.sh --long           # fsx at a million operations a run
 tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 tools/fuse-check.sh cc65             # the workloads with cc65 built on the volume (about an hour)
+tools/fuse-check.sh fsx-big          # fsx at length (a million operations a run): fsx-small1, fsx-small2, fsx-flush, fsx-big
 ```
 
 - **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read
@@ -327,8 +327,9 @@ tools/fuse-check.sh cc65             # the workloads with cc65 built on the volu
   mount's owner and modes, no links, no special files, two-second dates, folders' link count, no holes); an
   unlisted failure, or a listed one that passes, fails the run.
 - **fsx** (xfstests'): random reads, writes, truncates and mapped reads and writes against a copy in memory, on
-  files up to 1 MiB and up to 4 MiB (16 MiB with `--long`), through the page cache with flushes and with
-  `O_DIRECT` past it; 20,000 operations a run, a million with `--long`. The operations the driver doesn't have
+  files up to 1 MiB and up to 4 MiB, through the page cache with flushes and with `O_DIRECT` past it; 20,000
+  operations a run. At length, a million operations a run and big files up to 16 MiB, in four parts of their own
+  (`fsx-small1`, `fsx-small2`, `fsx-flush`, `fsx-big`), each a run (oofs issue 25). The operations the driver doesn't have
   (fallocate, hole punching and the rest) are left out.
 - **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
   volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;

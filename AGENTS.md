@@ -94,9 +94,13 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  `fuse` as well, in **two runs**, as one job's 90 minutes do not hold both (oofs issue 25): `--args "fuse --long"`
-  (check.sh's long stage, then every part of the FUSE check with fsx at length), and `--args "fuse cc65"` (the
-  quick check, then the workloads with cc65 built on the volume: about 63 minutes in run 117).
+  the FUSE check at length, in **six runs**, one after another, as one job's 90 minutes (the wait for the lock
+  included) hold none of them together (oofs issue 25):
+  - `--args "fuse --long"`: check.sh's long stage (the model, power cuts, 10 minutes of fuzzing), then every
+    everyday part of the FUSE check;
+  - `--args "fuse cc65"`: the workloads with cc65 built on the volume (67 minutes' job in run 151);
+  - `--args "fuse fsx-small1"`, `--args "fuse fsx-small2"`, `--args "fuse fsx-flush"`, `--args "fuse fsx-big"`:
+    fsx at a million operations a run, one or two runs a part.
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.
 - **New tests** guard behaviour someone could plausibly break in real use. Nothing pins incidental figures (sizes,
   counts, timings).

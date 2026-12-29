@@ -5,11 +5,16 @@
 #
 #   smoke      tests/test_fuse.py on both builds (rel, and san: address and undefined sanitizers)
 #   pjdfstest  POSIX conformance, against tests/pjdfstest-expected.txt's expected failures
-#   fsx        random reads, writes and truncates against a copy in memory (--long: at length)
+#   fsx        random reads, writes and truncates against a copy in memory: five fsx runs of 20,000 operations
+#   fsx-small1, fsx-small2, fsx-flush, fsx-big
+#              fsx at length, a million operations a run, each part a run of its own (about half an hour to 55
+#              minutes on the runner; oofs issue 25), not in the default list: seed 1's and seed 2's small files,
+#              seed 4's through the page cache flushed after each operation, and seed 3's big file through the
+#              cache with seed 5's past it (O_DIRECT)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
 #              unpacking cc65's source tarball and comparing it; deleting the unpacked tree
 #   cc65       the workloads, and cc65 built on the volume before the delete: about an hour on the runner, so a
-#              run of its own (oofs issues 23 and 25), not in the default list and not part of --long
+#              run of its own (oofs issues 23 and 25), not in the default list
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -17,15 +22,13 @@
 #              volume: getfattr's dumps the same (ARCHIVED too), the bytes the same, and each file's attributes the
 #              values oofs info gives
 set -eu
-long=0
 cc65=0
 parts=""
 for a in "$@"; do
     case "$a" in
-    --long) long=1 ;;
     cc65) cc65=1; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
     workloads) case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
-    smoke|pjdfstest|fsx|xattrs|single) parts="$parts $a" ;;
+    smoke|pjdfstest|fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
@@ -106,31 +109,37 @@ pjdfstest)
     elapsed "$t0"
     ;;
 
-fsx)
-    step "fsx: reads, writes, truncates, mapped reads and writes, against a copy in memory (-N $([ "$long" = 1 ] && echo 1000000 || echo 20000))"
+fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big)
+    if [ "$part" = fsx ]; then
+        n=20000
+        big=4194304
+        runs="small1 small2 big flush direct"
+    else
+        n=1000000
+        big=16777216
+        runs=${part#fsx-}
+        [ "$runs" != big ] || runs="big direct"
+    fi
+    step "$part: reads, writes, truncates, mapped reads and writes, against a copy in memory ($runs; -N $n)"
     t0=$(date +%s)
     vol "$W/fsx.oofs" 256M
     mnt "$W/fsx.oofs"
     # no fallocate, hole punching, zero, collapse or insert range, clone, dedupe, copy or exchange range: the
     # driver has none of them (fsx would see EOPNOTSUPP)
     nofeat="-F -H -z -C -I -J -B -E -0"
-    if [ "$long" = 1 ]; then
-        n=1000000
-        big=16777216
-    else
-        n=20000
-        big=4194304
-    fi
-    for seed in 1 2; do
-        fsx -q $nofeat -N "$n" -S "$seed" -l 1048576 -P "$W" "$MNT/fsx-small-$seed"
+    for run in $runs; do
+        case $run in
+        small1) fsx -q $nofeat -N "$n" -S 1 -l 1048576 -P "$W" "$MNT/fsx-small-1" ;;
+        small2) fsx -q $nofeat -N "$n" -S 2 -l 1048576 -P "$W" "$MNT/fsx-small-2" ;;
+        big) fsx -q $nofeat -N "$n" -S 3 -l "$big" -o 262144 -P "$W" "$MNT/fsx-big" ;;
+        # through the page cache, flushed and invalidated after each operation; and with O_DIRECT, past it, so
+        # that every read is the driver's (fsx's close-and-reopen, -c, needs drop_caches, which a container can't)
+        flush) fsx -q $nofeat -N "$n" -S 4 -f -l 1048576 -P "$W" "$MNT/fsx-flush" ;;
+        direct) fsx -q $nofeat -N "$n" -S 5 -Z -R -W -r 4096 -w 4096 -t 4096 -l "$big" -P "$W" "$MNT/fsx-direct" ;;
+        esac
     done
-    fsx -q $nofeat -N "$n" -S 3 -l "$big" -o 262144 -P "$W" "$MNT/fsx-big"
-    # through the page cache, flushed and invalidated after each operation; and with O_DIRECT, past it, so
-    # that every read is the driver's (fsx's close-and-reopen, -c, needs drop_caches, which a container can't)
-    fsx -q $nofeat -N "$n" -S 4 -f -l 1048576 -P "$W" "$MNT/fsx-flush"
-    fsx -q $nofeat -N "$n" -S 5 -Z -R -W -r 4096 -w 4096 -t 4096 -l "$big" -P "$W" "$MNT/fsx-direct"
     umnt "$W/fsx.oofs"
-    clean "$W/fsx.oofs" fsx
+    clean "$W/fsx.oofs" "$part"
     elapsed "$t0"
     ;;
 
