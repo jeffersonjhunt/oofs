@@ -7,7 +7,7 @@
 # programs, and oofs's OO-Single round trip, each ending with fsck.oofs clean.
 #
 #   tools/fuse-check.sh                    everything, quick fsx
-#   tools/fuse-check.sh --long             fsx at length too
+#   tools/fuse-check.sh --long             fsx at length too, and cc65 built on the volume (about an hour)
 #   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 #
 # The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, runs without the host's AppArmor profile

@@ -7,7 +7,8 @@
 #   pjdfstest  POSIX conformance, against tests/pjdfstest-expected.txt's expected failures
 #   fsx        random reads, writes and truncates against a copy in memory (--long: at length)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
-#              unpacking cc65's source tarball and comparing it; building cc65 on the volume
+#              unpacking cc65's source tarball and comparing it; building cc65 on the volume (--long only: about
+#              an hour on the runner, oofs issue 23); deleting the unpacked tree
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -129,7 +130,7 @@ fsx)
     ;;
 
 workloads)
-    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare; build cc65"
+    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ "$long" = 1 ] && echo ' build cc65;') delete the tree"
     t0=$(date +%s)
     vol "$W/work.oofs" 1G
     mnt "$W/work.oofs"
@@ -154,14 +155,28 @@ workloads)
     make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins
     (cd "$MNT/oofs" && build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null)
     echo "   oofs built on the volume, and its unit tests passed there"
-    t1=$(date +%s)
-    make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 || { tail -40 "$W/cc65-build.log"; exit 1; }
-    "$MNT/cc65/bin/cc65" --version
-    printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
-    "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
-    echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
+    built="building oofs"
+    if [ "$long" = 1 ]; then
+        # cc65's build: thousands of compiles and archives on the volume, about an hour on the runner (oofs issue 23)
+        t1=$(date +%s)
+        make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 || { tail -40 "$W/cc65-build.log"; exit 1; }
+        "$MNT/cc65/bin/cc65" --version
+        printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
+        "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
+        echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
+        built="building oofs and cc65"
+    fi
     umnt "$W/work.oofs"
-    clean "$W/work.oofs" "building oofs and cc65"
+    clean "$W/work.oofs" "$built"
+
+    # a mass of unlinks and frees, which neither build does (oofs issue 23)
+    mnt "$W/work.oofs"
+    n=$(find "$MNT/cc65" | wc -l)
+    rm -r "$MNT/cc65"
+    [ ! -e "$MNT/cc65" ] || { echo "FAIL: the cc65 tree is still there after rm -r" >&2; exit 1; }
+    echo "   cc65's tree deleted from the volume ($n entries)"
+    umnt "$W/work.oofs"
+    clean "$W/work.oofs" "rm -r"
     elapsed "$t0"
     ;;
 xattrs)

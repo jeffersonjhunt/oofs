@@ -37,8 +37,9 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
 - **A branch, once, at its end, the gate:** `tools/check.sh`, which is quick: 45 seconds on the fleet's runner
   when measured on 2026-12-27 (Actions run 12; 60 seconds from the dispatch to the mark, with the build host
   free). When the host is busy the wait for its lock comes on top, up to 30 minutes for a job. Reported, not
-  pinned; `--long` and `fuse` have not been measured. Name `fuse` (`--args fuse`, below: `tools/fuse-check.sh`)
-  only if `fuse/` changed, or what it calls in the library did.
+  pinned; `--long` has not been measured. Name `fuse` (`--args fuse`, below: `tools/fuse-check.sh`) only if
+  `fuse/` changed, or what it calls in the library did. The everyday `fuse` run builds oofs on a volume, not cc65
+  (oofs issue 23): cc65's build took about 63 minutes of run 117's 75, and runs only with `--long`.
 - **The gate is a run of the workflow's default command on the fleet's Actions runner,** and the commit's mark
   `gate` is its record (the owner, 2026-12-27; issue 17). A project's gate is what its instructions file says
   it is, and for this repository this line says it. The workflow is `.gitea/workflows/gate.yaml`; its default
@@ -91,7 +92,9 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  `fuse` as well: `--args "fuse --long"` is both in one run, which a job's 90 minutes may not hold (not measured).
+  `fuse` as well: `--args "fuse --long"` is both in one run, with fsx at length and cc65 built on the volume,
+  which a job's 90 minutes may not hold (cc65's build alone took about 63 minutes in run 117; not measured with
+  the rest).
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.
 - **New tests** guard behaviour someone could plausibly break in real use. Nothing pins incidental figures (sizes,
   counts, timings).

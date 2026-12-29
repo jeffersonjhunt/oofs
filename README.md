@@ -306,7 +306,7 @@ here.
 
 ```sh
 tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads, xattrs, single
-tools/fuse-check.sh --long           # fsx at a million operations a run
+tools/fuse-check.sh --long           # fsx at a million operations a run, and cc65 built on the volume
 tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 ```
 
@@ -330,7 +330,9 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
   (fallocate, hole punching and the rest) are left out.
 - **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
   volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;
-  cc65 built on the volume and compiling a program. Each ends with an unmount and `fsck.oofs` clean.
+  with `--long`, cc65 built on the volume and compiling a program (about an hour on the runner, so not in the
+  everyday run: oofs issue 23); then the unpacked tree deleted with `rm -r`. Each ends with an unmount and
+  `fsck.oofs` clean.
 - **Extended attributes kept by real programs** (`xattrs`): a tree with a bundle, types, items (one of 40,000
   bytes), flags (`locked` by `chmod`, `customicon` with its `ICON`, `archived`), Finder info and both dates is
   copied with `cp -a` on the volume and through `tar --xattrs` to a second volume; `getfattr -R -d`'s dumps are the
