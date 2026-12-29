@@ -37,8 +37,8 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
 - **A branch, once, at its end, the gate:** `tools/check.sh`, which is quick: 45 seconds on the fleet's runner
   when measured on 2026-12-27 (Actions run 12; 60 seconds from the dispatch to the mark, with the build host
   free). When the host is busy the wait for its lock comes on top, up to 30 minutes for a job. Reported, not
-  pinned; `--long` and `tools/fuse-check.sh` have not been measured. Add `tools/fuse-check.sh` only if `fuse/`
-  changed, or what it calls in the library did.
+  pinned; `--long` and `fuse` have not been measured. Name `fuse` (`--args fuse`, below: `tools/fuse-check.sh`)
+  only if `fuse/` changed, or what it calls in the library did.
 - **The gate is a run of the workflow's default command on the fleet's Actions runner,** and the commit's mark
   `gate` is its record (the owner, 2026-12-27; issue 17). A project's gate is what its instructions file says
   it is, and for this repository this line says it. The workflow is `.gitea/workflows/gate.yaml`; its default
@@ -77,10 +77,11 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - **`tools/check.sh --long` runs on the runner** as a named run: `forge.py gate start oofs --ref <branch>
     --sha "$(git rev-parse HEAD)" --args=--long`. It needs nothing the builder image lacks, and its mark says
     `--long`. It has not been run on the runner yet, and not timed; a job's limit is 90 minutes.
-  - **`tools/fuse-check.sh` stays on the fleet's gate tool for now:** `gate.sh --host any LOG
-    tools/fuse-check.sh`, with no mark (LOG's last lines are its record). Runner jobs cannot mount FUSE (oofs
-    issue 19, Actions runs 98 and 99: no `/dev/fuse` in a job, and the mount refused with EACCES in a container
-    started with the device and `SYS_ADMIN`).
+  - **`tools/fuse-check.sh` runs on the runner** as the gate's word `fuse`: `forge.py gate start oofs --ref
+    <branch> --sha "$(git rev-parse HEAD)" --args fuse` (`tools/check.sh fuse`: the quick check, then oofs-fuse's
+    tests), and its mark says `fuse`. The job has the build host's Docker socket (`gate init --docker`), and the
+    check's one container gets `/dev/fuse`, `SYS_ADMIN` and no AppArmor profile, whose default denies mount on
+    the hosts (oofs issue 21; issue 19's runs 98 and 99 found the job itself cannot mount).
   - **The runbook is `tools/builder/README.md`:** the scaffold's, for the workflow's two jobs, the settings, the
     image, naming what a run tests, keeping level with the scaffold, and the undo.
   - `tests/test_gate.py` (part of `tools/check.sh`) holds the workflow to the scaffold's text, and the
@@ -90,7 +91,7 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  `tools/fuse-check.sh` as well, each run as the gate's line above says.
+  `fuse` as well: `--args "fuse --long"` is both in one run, which a job's 90 minutes may not hold (not measured).
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.
 - **New tests** guard behaviour someone could plausibly break in real use. Nothing pins incidental figures (sizes,
   counts, timings).

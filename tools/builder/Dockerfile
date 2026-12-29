@@ -6,8 +6,11 @@
 #   gcc, libc6-dev, make, binutils   tools/check.sh: the library and tools, twice (-Os, and with the address and
 #                                    undefined sanitizers, whose libraries come with gcc); ar and size
 #   python3                          the tool tests and the table checks (standard library only)
-# No FUSE and no Docker: oofs-fuse's tests are tools/fuse-check.sh's, in tools/docker/Dockerfile's image, on the
-# fleet's gate tool (AGENTS.md): a runner job cannot mount FUSE (oofs issue 19).
+#   docker-cli, docker-buildx        tools/fuse-check.sh (tools/check.sh fuse): it builds tools/docker/Dockerfile's
+#                                    image and runs oofs-fuse's tests in a container with /dev/fuse, on the build
+#                                    host's Docker, whose socket the job is given (`gate init --docker`; the
+#                                    starter's "the docker command it then needs is installed here"). The job's own
+#                                    container has no FUSE (oofs issue 19): only that container does (issue 21)
 #
 # WHAT A GATE IMAGE MUST CONTAIN, whatever else the project adds:
 #   git and CA certificates          the checkout
@@ -68,5 +71,5 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list \
     && apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=3 update \
     && apt-get install -y --no-install-recommends \
         git ca-certificates python3 \
-        gcc libc6-dev make binutils \
+        gcc libc6-dev make binutils docker-cli docker-buildx \
     && rm -rf /var/lib/apt/lists/*

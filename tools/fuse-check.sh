@@ -10,8 +10,10 @@
 #   tools/fuse-check.sh --long             fsx at length too
 #   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs, single
 #
-# The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, no network, and is removed when it exits
-# (--rm); a mount inside it ends with it. Tools/check.sh is the quick gate without Docker.
+# The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, runs without the host's AppArmor profile
+# (which denies mount: oofs issue 21), has no network, and is removed when it exits (--rm); a mount inside it ends
+# with it. On the fleet's runner it is the gate's word `fuse` (tools/check.sh fuse), on the build host's Docker.
+# Tools/check.sh is the quick gate without Docker.
 set -eu
 cd "$(dirname "$0")/.."
 start=$(date +%s)
@@ -29,7 +31,9 @@ git -c safe.directory='*' bundle create "$tmp/oofs.bundle" HEAD 2>/dev/null
 tar -rf "$tmp/src.tar" -C "$tmp" oofs.bundle
 
 printf '== the tests, in the container\n'
-docker run --rm -i --device /dev/fuse --cap-add SYS_ADMIN --network none "$image" \
+# apparmor=unconfined: Debian 13's default AppArmor profile denies mount whatever the capability (oofs issue 21)
+docker run --rm -i --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined --network none \
+    "$image" \
     sh -c 'mkdir -p /src && tar -xf - -C /src && exec sh /src/tools/fuse-tests.sh "$@"' fuse-tests "$@" \
     < "$tmp/src.tar"
 

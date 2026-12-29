@@ -2,15 +2,25 @@
 # check.sh: the repository's one gate. It builds the library and tools twice (-Os, and with the address and
 # undefined sanitizers), runs the unit tests and the tool tests on both builds, checks the order tables, the
 # registry and the CRC-32C table, checks the Actions gate's workflow and builder image file (tests/test_gate.py),
-# and prints the library's object sizes. Any failure stops it with a non-zero status. It needs no Docker and no
-# FUSE: oofs-fuse's tests, which need both, are tools/fuse-check.sh's (README.md, "The Docker route").
+# and prints the library's object sizes. Any failure stops it with a non-zero status. Without `fuse` it needs no
+# Docker and no FUSE: oofs-fuse's tests, which need both, are tools/fuse-check.sh's (README.md, "The Docker
+# route").
 #
 #   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
+#   tools/check.sh fuse       the same, then oofs-fuse's tests through the kernel: tools/fuse-check.sh (Docker and
+#                             /dev/fuse: on the runner, the build host's; oofs issue 21)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
 #                             minutes of fuzzing (sanitizer build)
 set -eu
 long=0
-[ "${1:-}" = "--long" ] && long=1
+fuse=0
+for word in "$@"; do
+    case $word in
+    --long) long=1 ;;
+    fuse) fuse=1 ;;
+    *) echo "usage: tools/check.sh [--long] [fuse]" >&2; exit 2 ;;
+    esac
+done
 cd "$(dirname "$0")/.."
 start=$(date +%s)
 
@@ -69,5 +79,10 @@ if [ "$long" = 1 ]; then
     build/san/fuzz -t 600 -s "$(date +%s)"
 fi
 
+if [ "$fuse" = 1 ]; then
+    step "oofs-fuse through the kernel: tools/fuse-check.sh (smoke, pjdfstest, fsx, workloads, xattrs, single)"
+    sh tools/fuse-check.sh
+fi
+
 printf '\ncheck.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"
-printf 'oofs-fuse through the kernel (Docker, /dev/fuse): tools/fuse-check.sh\n'
+[ "$fuse" = 1 ] || printf 'oofs-fuse through the kernel (Docker, /dev/fuse): tools/check.sh fuse\n'

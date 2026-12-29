@@ -35,7 +35,7 @@ environment sheet has the values.
 is read at the dispatched ref. In the `image` job that is the build host's Docker socket and the registry's push
 login. A mark on a branch that changes the workflow or its test is read together with that change.
 
-**As these files were written:** image files: none; the gate job's Docker socket: no;
+**As these files were written:** image files: none; the gate job's Docker socket: yes;
 the gate job's time limit: 90 minutes. The workflow is what holds; `forge.py gate init --check` reads it.
 
 ## Who can do what with this workflow (accepted)
@@ -51,10 +51,12 @@ to find it out:
   registry's project `ci`: the job logs in with it in a Docker config folder of its own, pulls the builder image
   by its tag, and only when the registry has none builds it on the registry's copy of the base and pushes it.
 - In the `gate` job it is the job's own token, which is enough to **post a mark** on a commit of this repository
-  (runs 11 and 12 did). The `gate` job has **no Docker socket**: the workflow is generated without `--docker`
-  (oofs issue 19), as the gate needs no Docker.
+  (runs 11 and 12 did). The `gate` job has **the build host's Docker socket** again (root on the host), for the
+  FUSE check (`gate init --docker`; oofs issue 21): `tools/fuse-check.sh` builds its own image there and runs its
+  one container (`--rm`, `--network none`, `/dev/fuse`, `SYS_ADMIN`) **without AppArmor**
+  (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount.
 - The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
-  every run the host's Docker socket (`tools/fuse-check.sh` still runs there: AGENTS.md).
+  every run the host's Docker socket.
 
 What could be avoided is: the image is found by **the Dockerfile's whole SHA-256** as its tag (64 hex digits; no
 other file goes into the image, so the tag is that file's alone), so no other file's image can share the tag by a
@@ -178,7 +180,7 @@ and nothing else can reach the image.
 ## Docker in the gate job
 
 **A job that needs Docker asks for it:** `forge.py gate init --docker` writes the socket's two lines into the
-gate job (off by default; this repository: no). The runner gives the socket only to a workflow that
+gate job (off by default; this repository: yes). The runner gives the socket only to a workflow that
 names it.
 
 - It is the build host's Docker, and root on that host: containers the command starts are the host's, beside
