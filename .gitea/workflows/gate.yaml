@@ -1,36 +1,55 @@
-# This repository's gate: tools/check.sh on a fresh clone of the dispatched commit, in this repository's own
-# builder image, as an Actions job on the fleet's runner, on a build host. A run of the default command is the
-# gate, and the mark `gate` it puts on the commit is the gate's record: AGENTS.md says so (the owner, 2026-12-27),
-# with how a run is started and followed. A run of any other command is a try and marks nothing. The runbook is
-# tools/builder/README.md.
+# sdlc gate scaffold: 3
+# sdlc gate test: tests/test_gate.py
+#
+# This repository's gate as an Actions job on the fleet's runner: the default command on a fresh clone of the
+# dispatched commit, in this repository's own builder image, on a build host. It was written by the sdlc skill's
+# `forge.py gate init`, and `forge.py gate init --check` says whether it is still that scaffold's text. The test
+# the second line names holds it to that text; the runbook is the README beside the builder Dockerfile.
+#
+# A run of the default command puts the mark `gate` on the commit; a run of any other command is a try and marks
+# nothing. Whether such a run IS this project's gate is not said here: a project's gate is what its instructions
+# file says it is.
+#
+# Whoever starts a run names what it tests: the input `args` is words put after the default command (suites,
+# options), and such a run is still a gate run: it marks the commit, and the mark says the words. With no args the
+# command decides by itself. The job's clone is one commit with no history, so the command cannot work out "what
+# changed" there, and need not: that is picked at a desk and passed. The words are letters, digits,
+# `. _ - / , = : +` and spaces; anything else is refused and nothing runs, and so are args beside a command of
+# the caller's own (that command holds its own words).
 #
 # It runs on request only, once at a branch's end. This file names no host, address, registry or account: the clone
-# comes from the server's own URL, the registry and the two images from variables, the logins from secrets, the
-# runner from its label. There is no `uses:`. Nothing is fetched but this repository, the two images from the
-# fleet's registry and, only when the builder image has to be built, its base from Docker Hub (no login) and its
-# packages from Debian's snapshot archive.
+# comes from the server's own URL, the registry and the tools image from variables, the logins from secrets, the
+# runner from its label. There is no `uses:`. The workflow itself fetches this repository, the two images from
+# the fleet's registry and, only when the builder image has to be built, its base from the registry's project
+# `ci`. Everything else a gate needs is in the builder image: what its Dockerfile downloads is pinned (a
+# version, a commit or a checksum) and is downloaded when the image is built, not in each run.
 #
 # Two jobs:
-#   image   finds the builder image by a tag made from tools/builder/Dockerfile's content, and builds and pushes
-#           it only when the registry has none. It runs in the fleet's tools image with the host's Docker socket,
-#           which is root on the host: this is the one place this file asks for it.
-#   gate    runs the command in that image, with no socket and nothing kept from an earlier run, under the build
-#           host's gate lock, and puts the mark `gate` on the commit for the default command.
+#   image   finds the builder image by a tag made from what the image is built from, and builds and pushes it
+#           only when the registry has none. It runs in the fleet's tools image with the host's Docker socket,
+#           which is root on the host.
+#   gate    runs the command in that image, with nothing kept from an earlier run, under the build host's gate
+#           lock, and puts the mark `gate` on the commit for the default command, with or without args. It has
+#           no Docker socket unless this project asked for one (`gate init --docker`).
 #
-# The steps named `checkout`, `gate` and `commit status`, and the script of the image job's `build` step, are
-# copies of the forge repository's workflow (forge: .gitea/workflows/gate.yaml, as last changed in its commit
-# cf02376). tests/test_gate.py holds each copy equal to that one text, so an edit here is caught; it does not
-# follow the forge. When the forge's workflow changes, this copy is brought level by a pull request here that
-# changes the texts and the test's hashes together.
+# What the image is built from, and so what its tag is made from (gate scaffold 3):
+#   - the builder Dockerfile, always. With nothing else, the tag is the file's SHA-256 and the build has no
+#     context: exactly as in scaffold 2, so a repository that moves to this scaffold keeps its image;
+#   - the files this project named with `gate init --image-file` (IMAGE_FILES, twice below, one text): they
+#     are the build's whole context, and the tag covers each of them;
+#   - private data, when this repository has the variable GATE_DATA (where the data is; it is never printed):
+#     the build is given that text and a read-only key (the secrets CI_DATA_KEY_ID and CI_DATA_KEY) as three
+#     BuildKit secrets, never as build arguments, and the Dockerfile fetches the data itself. The tag covers
+#     GATE_DATA's text. Without the variable none of the three reaches the build.
 #
-# What this file has done on a build host (2026-12-27; the runbook has each run). In the forge's runs 6 to 9, the
-# copied text: the checkout; the wait in the lock's queue behind other projects' gate.sh runs, and the lock got in
-# its turn; the holder's record (a gate.sh run was refused, naming the job); the command run, with exit 0 and with
-# exit 1; a cancel while the command ran, which left nothing behind; and the last step's `NO mark` paths. In this
-# repository's Actions runs 10 to 12, the whole file: the image built and pushed, then found and not built again;
-# a wait for the lock that ran out, with nothing run and no mark; the command failing with the mark `failure`, and
-# passing with the mark `success`. Not yet seen on a host: a changed Dockerfile making a new tag, a cancel during
-# a build, and a host pulling the builder image it does not have.
+# The steps named `checkout`, `gate` and `commit status`, the labels on the gate job's container, and the script
+# of the image job's `build` step are the forge repository's workflow's (forge: .gitea/workflows/gate.yaml), where
+# they are tested against a real lock and have run on a build host. They are changed there first, never only
+# here: a change reaches this file by a new scaffold version. Only these in this file are this project's own:
+# the default command (twice: the input's default and GATE_DEFAULT_CMD, one text), the builder Dockerfile's path
+# and the image's name (in the image job's `tag` and `build` steps and the gate job's image), the test's path in
+# the second line, the image files (IMAGE_FILES), the gate job's time limit, and whether the gate job has the
+# Docker socket.
 name: gate
 
 on:
@@ -39,6 +58,9 @@ on:
       command:
         description: "the check to run, from the repository's root"
         default: "tools/check.sh"
+      args:
+        description: "words put after the default command: what this run tests (letters, digits, . _ - / , = : + and spaces)"
+        default: ""
       runner:
         description: "build = any build host; build-1 = that one"
         default: "build"
@@ -60,7 +82,8 @@ jobs:
     # a build waits for the host's gate lock, 30 minutes at most (GATE_WAIT), and then has half an hour
     timeout-minutes: 60
     container:
-      # the fleet's tools image: sh, git, the docker command with its build plugin, flock, sha256sum (the runbook)
+      # the fleet's tools image: sh, git, the docker command with its build plugin, flock, sha256sum (the runbook
+      # has the list)
       image: ${{ vars.CI_TOOLS_IMAGE }}
       credentials:
         username: ${{ secrets.CI_PULL_USER }}
@@ -87,8 +110,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           echo "gate: $SHA checked out"
 
-      # The tag is the Dockerfile's whole SHA-256, 64 hex digits: the file alone, because the image is built from
-      # the file alone, with no build context.
+      # The tag is the Dockerfile's whole SHA-256, 64 hex digits: the file alone, when the image is built from
+      # the file alone, with no build context. That is the case with no image files and no GATE_DATA.
+      # - With either, the tag is the SHA-256 of these lines, in this order: the Dockerfile's SHA-256; for each
+      #   image file, sha256sum's line (the file's SHA-256 and its path); and `data` with the SHA-256 of
+      #   GATE_DATA's text. So a change to any of them is a new tag and one build, and GATE_DATA's text is in no
+      #   log. An image file that is not in the commit stops the step: nothing is asked, nothing is built.
+      # - An image file is a file of the checkout itself: a link, or a file under a folder that is a link, is
+      #   refused before anything is hashed, here and in the build step before anything is copied. A link could
+      #   lead out of the checkout, to a file of the job's own (its environment holds the logins).
       # - The login comes first: the push account's, in a Docker config folder of this step's own. A registry that
       #   cannot be reached, or that refuses the login, stops the step there: nothing is asked, nothing is built.
       # - The registry is then asked by a pull. When it has the tag, the pull also leaves the image on this host
@@ -104,10 +134,28 @@ jobs:
           REGISTRY: ${{ vars.CI_REGISTRY }}
           PUSH_USER: ${{ secrets.CI_PUSH_USER }}
           PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN }}
+          IMAGE_FILES: ""
+          GATE_DATA: ${{ vars.GATE_DATA }}
         run: |
           set -eu
           tag=$(sha256sum src/tools/builder/Dockerfile | cut -c1-64)
           [ "${#tag}" -eq 64 ] || { echo "image: no tag could be made from the Dockerfile"; exit 2; }
+          for f in $IMAGE_FILES; do
+            p=$f
+            while :; do
+              [ ! -L "src/$p" ] || { echo "image: the image file $f is a link, or is under one ($p): refused, nothing was asked"; exit 2; }
+              case $p in */*) p=${p%/*} ;; *) break ;; esac
+            done
+            [ -f "src/$f" ] || { echo "image: the image file $f is not a file in this commit: refused, nothing was asked"; exit 2; }
+          done
+          if [ -n "$IMAGE_FILES" ] || [ -n "${GATE_DATA:-}" ]; then
+            tag=$( {
+              echo "$tag"
+              if [ -n "$IMAGE_FILES" ]; then ( cd src && sha256sum $IMAGE_FILES ); fi
+              if [ -n "${GATE_DATA:-}" ]; then echo "data $(printf '%s' "${GATE_DATA:-}" | sha256sum | cut -c1-64)"; fi
+            } | sha256sum | cut -c1-64 )
+            [ "${#tag}" -eq 64 ] || { echo "image: no tag could be made from the Dockerfile and what else the image is built from"; exit 2; }
+          fi
           [ -n "$REGISTRY" ] || { echo "image: the variable CI_REGISTRY is not set: refused, nothing was asked"; exit 2; }
           cfg=$(mktemp -d)
           trap 'rm -rf "$cfg"' EXIT
@@ -126,20 +174,65 @@ jobs:
 
       # Only when the registry has none. A build is load on the host, so it takes the build host's gate lock, by
       # the gate step's own script (below, in the gate job): the same wait in the lock's queue, the same holder's
-      # record. What runs under the lock is GATE_CMD: a login of its own (removed as the tag step's is), the build
-      # from the Dockerfile alone (on docker's input: no build context), and the push.
+      # record. What runs under the lock is GATE_CMD: a login of its own (removed as the tag step's is), the build,
+      # and the push. The tag is the tag step's.
+      # - With no image files the build is from the Dockerfile alone, on docker's input: no build context.
+      # - With image files, they are copied into a folder of this step's own, under their paths, and that folder
+      #   is the build's context: nothing else of the repository can reach the image. It is removed with the
+      #   login's folder.
+      # - With GATE_DATA set, the build is given three BuildKit secrets, each read by docker from this step's
+      #   environment by name: no value is in an argument, a build argument, a layer or the image's history.
+      #   GATE_DATA with a key missing is refused before anything is built. The Dockerfile reads them as files
+      #   (`RUN --mount=type=secret,id=...`) and must print nothing of them or of what it fetches.
+      #   Such a build is made with `--no-cache`: docker does not count a secret's content when it asks whether
+      #   it has a step's result already, so on a host that built the tag before, the fetch of a changed
+      #   GATE_DATA would be taken from the cache, and the old data pushed under the new tag. A build without
+      #   GATE_DATA is as it was, cache and all.
+      # The base is the registry's own copy: the Dockerfile's `ARG BASE=` default is the public reference by
+      # digest, and the build is given the registry, `ci/` and that same text. The copy is the same manifest, so
+      # the digest is the same and docker checks it. There is no fall-back: a base that is not in `ci` yet fails
+      # the build with the registry's words (the runbook says how a base gets there).
       - name: build
         if: steps.tag.outputs.build == 'true'
         env:
           GATE_CMD: |
             set -eu
-            tag=$(sha256sum tools/builder/Dockerfile | cut -c1-64)
+            tag=$TAG
+            [ "${#tag}" -eq 64 ] || { echo "image: the tag step gave no tag: refused, nothing was built"; exit 2; }
+            base=$(sed -n 's/^ARG BASE=//p' tools/builder/Dockerfile)
+            [ -n "$base" ] || { echo "image: the Dockerfile has no ARG BASE= line: refused, nothing was built"; exit 2; }
+            set -- --build-arg "BASE=$REGISTRY/ci/$base" -t "$REGISTRY/ci/oofs-builder:$tag"
+            if [ -n "${GATE_DATA:-}" ]; then
+              if [ -z "${CI_DATA_KEY_ID:-}" ] || [ -z "${CI_DATA_KEY:-}" ]; then
+                echo "image: the variable GATE_DATA is set, and the secrets CI_DATA_KEY_ID and CI_DATA_KEY are not both: refused, nothing was built"; exit 2
+              fi
+              set -- "$@" --no-cache --secret id=CI_DATA_KEY_ID,env=CI_DATA_KEY_ID --secret id=CI_DATA_KEY,env=CI_DATA_KEY --secret id=GATE_DATA,env=GATE_DATA
+              echo "image: GATE_DATA is set: the build is given it and the read-only key as secrets"
+            fi
+            for f in $IMAGE_FILES; do
+              p=$f
+              while :; do
+                [ ! -L "$p" ] || { echo "image: the image file $f is a link, or is under one ($p): refused, nothing was built"; exit 2; }
+                case $p in */*) p=${p%/*} ;; *) break ;; esac
+              done
+              [ -f "$f" ] || { echo "image: the image file $f is not a file in this commit: refused, nothing was built"; exit 2; }
+            done
             cfg=$(mktemp -d)
             trap 'rm -rf "$cfg"' EXIT
             trap 'exit 143' HUP INT TERM
-            export DOCKER_CONFIG="$cfg"
+            export DOCKER_CONFIG="$cfg/config"
+            mkdir "$cfg/config" "$cfg/context"
             printf '%s' "$PUSH_TOKEN" | docker login -u "$PUSH_USER" --password-stdin "$REGISTRY" > /dev/null
-            docker build -t "$REGISTRY/ci/oofs-builder:$tag" - < tools/builder/Dockerfile
+            if [ -n "$IMAGE_FILES" ]; then
+              for f in $IMAGE_FILES; do
+                mkdir -p "$cfg/context/$(dirname "$f")"
+                cp "$f" "$cfg/context/$f"
+              done
+              echo "image: the build's context is the image files, and nothing else: $IMAGE_FILES"
+              docker build "$@" -f tools/builder/Dockerfile "$cfg/context"
+            else
+              docker build "$@" - < tools/builder/Dockerfile
+            fi
             docker push -q "$REGISTRY/ci/oofs-builder:$tag" > /dev/null
             echo "image: ci/oofs-builder:$tag was built and pushed"
           GATE_WAIT: "1800"
@@ -148,12 +241,28 @@ jobs:
           REGISTRY: ${{ vars.CI_REGISTRY }}
           PUSH_USER: ${{ secrets.CI_PUSH_USER }}
           PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          IMAGE_FILES: ""
+          GATE_DATA: ${{ vars.GATE_DATA }}
+          CI_DATA_KEY_ID: ${{ secrets.CI_DATA_KEY_ID }}
+          CI_DATA_KEY: ${{ secrets.CI_DATA_KEY }}
         run: |
           set -u
           res=$PWD/gate.result probe=$PWD/gate.flock-probe
           rm -f "$res"
           [ -n "$(printf '%s' "$GATE_CMD" | tr -d '[:space:]')" ] || {
             echo "gate: the command is empty: refused, nothing was run"; exit 2; }
+          # The args are words for the default command and are put after it as they are. Only plain characters are
+          # taken, none of which a shell reads as anything but a word or a space, so they need no quoting and cannot
+          # start a command of their own. (The image job's build step runs this script too, and has no args.)
+          cmd=$GATE_CMD args=${GATE_ARGS:-}
+          case $args in *[!\ ]*)
+            ( LC_ALL=C; case $args in *[!A-Za-z0-9._/,=:+\ -]*) exit 1 ;; esac ) || {
+              echo "gate: the args hold a character that is not taken (letters, digits, . _ - / , = : + and spaces): refused, nothing was run"; exit 2; }
+            [ "$GATE_CMD" = "${GATE_DEFAULT_CMD:-}" ] || {
+              echo "gate: args are words for the default command, and this run names a command of its own (which holds its own words): refused, nothing was run"; exit 2; }
+            cmd="$GATE_CMD $args" ;;
+          esac
           cd src
           lock=/gate/gate.lock rec=/gate/gate.lock.holder
           [ -e "$lock" ] && [ -e "$rec" ] || {
@@ -207,7 +316,7 @@ jobs:
           fi
           # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
           s=0
-          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$GATE_CMD" ) 8<&- || s=$?
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$cmd" ) 8<&- || s=$?
           echo "exit $s" > "$res"
           [ -z "$wrote" ] || : > "$rec"
           echo "gate: exit $s"
@@ -216,18 +325,45 @@ jobs:
   gate:
     needs: image
     runs-on: ${{ inputs.runner }}
-    # the wait for the host's gate lock is 30 minutes at most (GATE_WAIT, as gate.sh's); the command gets what is
-    # left of these 90: an hour after a full wait, less the seconds of the checkout
+    # The wait for the host's gate lock is 30 minutes at most (GATE_WAIT, as gate.sh's); the command gets what is
+    # left of the minutes below: with the default 90, an hour after a full wait, less the seconds of the
+    # checkout. `gate init --timeout` sets them; the runner stops any job at its own limit whatever is written
+    # here (the runbook says what that is). This line is the gate job's time limit:
     timeout-minutes: 90
     container:
       image: ${{ vars.CI_REGISTRY }}/ci/oofs-builder:${{ needs.image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_PULL_USER }}
         password: ${{ secrets.CI_PULL_TOKEN }}
+      # The host's Docker socket, only when this project asked for it (`gate init --docker`): then a `volumes:`
+      # line and the socket's line follow this comment, and the gate's command can use the host's Docker, which
+      # is root on that host. The docker command itself is the builder image's to bring. A bind mount the command
+      # asks for is read on the build host, not in this job's container: the job's files are not there. Without
+      # the two lines the job has no socket.
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+      # Labels on the job's container, so that a build host can say which project, branch and commit a running gate
+      # belongs to (`docker ps --filter label=gate.project`). The names and meanings are those the fleet's gate tool
+      # puts on its own containers: gate.project, gate.branch, gate.who, gate.from. New here: gate.sha, the FULL
+      # commit id (the expression language has no function that shortens a text), and gate.run, the run's id, the
+      # same number as in gate.from and in the holder's record. There is no gate.started: the runner fills the
+      # expressions in before the container exists; docker's own CreatedAt says when it started.
+      # The container's name stays the runner's (GITEA-ACTIONS-TASK-...): a --name here would be ignored.
+      # The runner fills the expressions in first and only then splits the text into words as a shell would, so
+      # each value is in single quotes. Of what a branch name may hold, only a single quote is not safe inside
+      # them: an odd number of them fails the job before its container is made, an even number is dropped from
+      # the value. A branch name cannot hold a space, so no value can ever add an option of its own.
+      options: >-
+        --label 'gate.project=${{ gitea.repository }}'
+        --label 'gate.branch=${{ gitea.ref_name }}'
+        --label 'gate.who=${{ gitea.actor }}'
+        --label 'gate.from=actions-run-${{ gitea.run_id }}'
+        --label 'gate.sha=${{ gitea.sha }}'
+        --label 'gate.run=${{ gitea.run_id }}'
     steps:
-      # This repository's own first step, before anything can fail: no result of an earlier run is in the job's
-      # folder, so the last step can only ever read this run's. (Whether a runner ever reuses a job's folder is
-      # still not known; the gate step removes the file too, but only once it starts.)
+      # Before anything can fail: no result of an earlier run is in the job's folder, so the last step can only
+      # ever read this run's. (Whether a runner ever reuses a job's folder is not known; the gate step removes
+      # the file too, but only once it starts.)
       - name: no earlier result
         run: |
           rm -f gate.result
@@ -250,7 +386,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           echo "gate: $SHA checked out"
 
-      # gate.sh --host runs on the same hosts (other projects' gates, and this one's fallback), so the check runs
+      # gate.sh --host runs on the same hosts (the gates of projects that have not moved yet), so the check runs
       # under the build host's own gate lock, which the runner mounts at /gate: this job and a gate.sh run never
       # overlap on a host. The holder's record is one line in gate.sh's form, kept locked while the check runs and
       # emptied afterwards. The command keeps the lock's descriptor: the lock lasts until the command's last
@@ -258,6 +394,7 @@ jobs:
       - name: gate
         env:
           GATE_CMD: ${{ inputs.command }}
+          GATE_ARGS: ${{ inputs.args }}
           GATE_WAIT: "1800"
           GATE_POLL: "5"
           WHAT: ${{ gitea.repository }} (${{ gitea.ref_name }}) from ${{ gitea.actor }}@actions-run-${{ gitea.run_id }}
@@ -267,6 +404,17 @@ jobs:
           rm -f "$res"
           [ -n "$(printf '%s' "$GATE_CMD" | tr -d '[:space:]')" ] || {
             echo "gate: the command is empty: refused, nothing was run"; exit 2; }
+          # The args are words for the default command and are put after it as they are. Only plain characters are
+          # taken, none of which a shell reads as anything but a word or a space, so they need no quoting and cannot
+          # start a command of their own. (The image job's build step runs this script too, and has no args.)
+          cmd=$GATE_CMD args=${GATE_ARGS:-}
+          case $args in *[!\ ]*)
+            ( LC_ALL=C; case $args in *[!A-Za-z0-9._/,=:+\ -]*) exit 1 ;; esac ) || {
+              echo "gate: the args hold a character that is not taken (letters, digits, . _ - / , = : + and spaces): refused, nothing was run"; exit 2; }
+            [ "$GATE_CMD" = "${GATE_DEFAULT_CMD:-}" ] || {
+              echo "gate: args are words for the default command, and this run names a command of its own (which holds its own words): refused, nothing was run"; exit 2; }
+            cmd="$GATE_CMD $args" ;;
+          esac
           cd src
           lock=/gate/gate.lock rec=/gate/gate.lock.holder
           [ -e "$lock" ] && [ -e "$rec" ] || {
@@ -320,17 +468,19 @@ jobs:
           fi
           # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
           s=0
-          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$GATE_CMD" ) 8<&- || s=$?
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$cmd" ) 8<&- || s=$?
           echo "exit $s" > "$res"
           [ -z "$wrote" ] || : > "$rec"
           echo "gate: exit $s"
           exit $s
 
       # A dispatched run makes no mark on the commit by itself, so the job posts one: context `gate`, and only for
-      # the workflow's default command that ran to its end. Any other command, or a command that never ran (the lock
-      # wait ended, the checkout failed, the run was cancelled), gets NO mark, and the log says so. The job's token
-      # may post a status (Actions runs 11 and 12, 2026-12-27); a refusal is still printed plainly and does not
-      # change the job's result.
+      # the workflow's default command that ran to its end, with or without args. Any other command, or a command
+      # that never ran (the lock wait ended, the checkout failed, the args were refused, the run was cancelled), gets
+      # NO mark, and the log says so. A refusal of the job's token is printed plainly and does not change the job's
+      # result. The first line it prints is the run's args, or that it had none: `forge.py gate show` reads it
+      # there. A mark made with args says them in its description, cut to 140 characters in all; with no args the
+      # description is what it always was.
       - name: commit status
         if: always()
         env:
@@ -341,11 +491,14 @@ jobs:
           RESULT: ${{ job.status }}
           RUN: ${{ gitea.run_id }}
           GATE_CMD: ${{ inputs.command }}
+          GATE_ARGS: ${{ inputs.args }}
           SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
         run: |
           python3 -I - <<'PY' || echo "gate: the commit status step itself failed: NO mark was posted on the commit"
           import json, os, re, sys, urllib.error, urllib.request
           e = os.environ
+          args = " ".join(e["GATE_ARGS"].split())
+          print(f"gate: args: {args}" if args else "gate: no args")
           try:
               ran = re.fullmatch(r"exit (\d+)\n", open("gate.result").read())
           except OSError:
@@ -359,7 +512,12 @@ jobs:
               sys.exit(print(f"gate: NO mark on {e['SHA']}: the job is {e['RESULT']}"))
           code = int(ran.group(1))
           state = "success" if code == 0 else "failure"
-          body = {"state": state, "context": "gate", "description": f"gate {state}: exit {code} (Actions run {e['RUN']})"}
+          said = f"gate {state}: exit {code} (Actions run {e['RUN']})"
+          if args:
+              said += f", args: {args}"
+              most = 140
+              said = said if len(said) <= most else said[:most - 3] + "..."
+          body = {"state": state, "context": "gate", "description": said}
           req = urllib.request.Request(f"{e['API']}/repos/{e['REPO']}/statuses/{e['SHA']}", method="POST",
                                        data=json.dumps(body).encode(),
                                        headers={"Authorization": f"token {e['TOKEN']}", "Content-Type": "application/json"})

@@ -28,7 +28,8 @@ else:
 PY
 if command -v docker >/dev/null 2>&1; then
     echo "== docker: $(docker version --format '{{.Server.Version}}' 2>&1)"
-    img=${FUSE_PROBE_IMAGE:-}
+    img=${FUSE_PROBE_IMAGE:-$(docker inspect --format '{{.Config.Image}}' "$(hostname)" 2>/dev/null)}
+    echo "== the image for the container: ${img:-none found}"
     if [ -n "$img" ]; then
         docker run --rm -i --device /dev/fuse --cap-add SYS_ADMIN --network none "$img" sh -s < "$0" 2>&1 |
             sed 's/^/   [container] /'
