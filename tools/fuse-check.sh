@@ -27,7 +27,23 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 # the tracked and untracked files (not the ignored: build/), and HEAD as a bundle for the git clone workload
 git -c safe.directory='*' ls-files -z -co --exclude-standard | tar --null -cf "$tmp/src.tar" -T -
-git -c safe.directory='*' bundle create "$tmp/oofs.bundle" HEAD 2>/dev/null
+if [ "$(git -c safe.directory='*' rev-parse --is-shallow-repository)" = true ]; then
+    # (oofs issue 21) a shallow checkout (a runner job's is one commit) has HEAD without its parents, and a bundle of
+    # it does not clone. So the bundle is of one commit with no parent, made from HEAD's tree in a repository of its
+    # own in $tmp that borrows this one's objects: this repository's refs, objects and working tree stay as they were
+    git -c init.defaultBranch=main init -q --bare "$tmp/one.git"
+    git -c safe.directory='*' rev-parse --path-format=absolute --git-path objects \
+        > "$tmp/one.git/objects/info/alternates"
+    when=$(git -c safe.directory='*' log -1 --format=%cI HEAD)
+    one=$(GIT_AUTHOR_NAME=fuse-check GIT_AUTHOR_EMAIL=fuse-check@localhost GIT_AUTHOR_DATE="$when" \
+        GIT_COMMITTER_NAME=fuse-check GIT_COMMITTER_EMAIL=fuse-check@localhost GIT_COMMITTER_DATE="$when" \
+        git -C "$tmp/one.git" commit-tree "$(git -c safe.directory='*' rev-parse 'HEAD^{tree}')" -m "HEAD's tree")
+    git -C "$tmp/one.git" update-ref refs/heads/main "$one"
+    git -C "$tmp/one.git" symbolic-ref HEAD refs/heads/main
+    git -C "$tmp/one.git" bundle create "$tmp/oofs.bundle" HEAD main 2>/dev/null
+else
+    git -c safe.directory='*' bundle create "$tmp/oofs.bundle" HEAD 2>/dev/null
+fi
 tar -rf "$tmp/src.tar" -C "$tmp" oofs.bundle
 
 printf '== the tests, in the container\n'
