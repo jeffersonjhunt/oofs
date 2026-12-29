@@ -7,12 +7,15 @@
 # programs, and oofs's OO-Single round trip, each ending with fsck.oofs clean.
 #
 #   tools/fuse-check.sh                    everything, quick fsx
-#   tools/fuse-check.sh --long             fsx at length too, and cc65 built on the volume (about an hour)
+#   tools/fuse-check.sh --long             fsx at length too
 #   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs, single
+#   tools/fuse-check.sh cc65               the workloads with cc65 built on the volume (about an hour: a run of its own)
 #
 # The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, runs without the host's AppArmor profile
 # (which denies mount: oofs issue 21), has no network, and is removed when it exits (--rm); a mount inside it ends
-# with it. On the fleet's runner it is the gate's word `fuse` (tools/check.sh fuse), on the build host's Docker.
+# with it. Inside, the tests are bounded at 80 minutes, so that a job cut off at 90 leaves no container running on
+# the host; the container is named and labelled oofs-fuse-check, and removed by a trap here if this script is
+# stopped first (oofs issue 25). On the fleet's runner it is the gate's word `fuse` (tools/check.sh fuse), on the build host's Docker.
 # Tools/check.sh is the quick gate without Docker.
 set -eu
 cd "$(dirname "$0")/.."
@@ -24,7 +27,13 @@ printf '== the image %s (tools/docker/Dockerfile)\n' "$image"
 docker build -q -t "$image" tools/docker >/dev/null
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
+name="oofs-fuse-check-${tmp##*.}"
+cleanup() {
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
 # the tracked and untracked files (not the ignored: build/), and HEAD as a bundle for the git clone workload
 git -c safe.directory='*' ls-files -z -co --exclude-standard | tar --null -cf "$tmp/src.tar" -T -
 if [ "$(git -c safe.directory='*' rev-parse --is-shallow-repository)" = true ]; then
@@ -48,9 +57,11 @@ tar -rf "$tmp/src.tar" -C "$tmp" oofs.bundle
 
 printf '== the tests, in the container\n'
 # apparmor=unconfined: Debian 13's default AppArmor profile denies mount whatever the capability (oofs issue 21)
-docker run --rm -i --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined --network none \
+# timeout 80m: the job's limit is 90 minutes, and a container started through the host's socket outlives the job
+docker run --rm -i --name "$name" --label oofs-fuse-check=1 \
+    --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined --network none \
     "$image" \
-    sh -c 'mkdir -p /src && tar -xf - -C /src && exec sh /src/tools/fuse-tests.sh "$@"' fuse-tests "$@" \
+    sh -c 'mkdir -p /src && tar -xf - -C /src && exec timeout -k 1m 80m sh /src/tools/fuse-tests.sh "$@"' fuse-tests "$@" \
     < "$tmp/src.tar"
 
 printf '\nfuse-check.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"

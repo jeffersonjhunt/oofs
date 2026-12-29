@@ -54,7 +54,9 @@ to find it out:
   (runs 11 and 12 did). The `gate` job has **the build host's Docker socket** again (root on the host), for the
   FUSE check (`gate init --docker`; oofs issue 21): `tools/fuse-check.sh` builds its own image there and runs its
   one container (`--rm`, `--network none`, `/dev/fuse`, `SYS_ADMIN`) **without AppArmor**
-  (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount.
+  (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount. The container is named and
+  labelled `oofs-fuse-check`, removed by the script's trap when it is stopped, and bounded at 80 minutes inside, so
+  a job cut off at 90 leaves nothing running on the host (oofs issue 25).
 - The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
   every run the host's Docker socket.
 

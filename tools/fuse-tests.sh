@@ -7,8 +7,9 @@
 #   pjdfstest  POSIX conformance, against tests/pjdfstest-expected.txt's expected failures
 #   fsx        random reads, writes and truncates against a copy in memory (--long: at length)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
-#              unpacking cc65's source tarball and comparing it; building cc65 on the volume (--long only: about
-#              an hour on the runner, oofs issue 23); deleting the unpacked tree
+#              unpacking cc65's source tarball and comparing it; deleting the unpacked tree
+#   cc65       the workloads, and cc65 built on the volume before the delete: about an hour on the runner, so a
+#              run of its own (oofs issues 23 and 25), not in the default list and not part of --long
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -17,11 +18,14 @@
 #              values oofs info gives
 set -eu
 long=0
+cc65=0
 parts=""
 for a in "$@"; do
     case "$a" in
     --long) long=1 ;;
-    smoke|pjdfstest|fsx|workloads|xattrs|single) parts="$parts $a" ;;
+    cc65) cc65=1; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    workloads) case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    smoke|pjdfstest|fsx|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
@@ -39,7 +43,8 @@ cleanup() {
         fusermount3 -u "$mounted" 2>/dev/null || true
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
 
 step() { printf '\n== %s\n' "$*"; }
 elapsed() { printf '   (%ss)\n' "$(( $(date +%s) - $1 ))"; }
@@ -130,7 +135,7 @@ fsx)
     ;;
 
 workloads)
-    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ "$long" = 1 ] && echo ' build cc65;') delete the tree"
+    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ "$cc65" = 1 ] && echo ' build cc65;') delete the tree"
     t0=$(date +%s)
     vol "$W/work.oofs" 1G
     mnt "$W/work.oofs"
@@ -152,14 +157,19 @@ workloads)
     clean "$W/work.oofs" "untar"
 
     mnt "$W/work.oofs"
-    make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins
-    (cd "$MNT/oofs" && build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null)
+    # each build on the volume has a bound, so a hang in the driver ends here, with the log's tail, and not when
+    # the job is cut off (oofs issue 25)
+    timeout -k 1m 10m make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins \
+        >"$W/oofs-build.log" 2>&1 || { rc=$?; tail -40 "$W/oofs-build.log"; echo "FAIL: oofs's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+    (cd "$MNT/oofs" && timeout -k 1m 10m sh -c 'build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null') \
+        || { echo "FAIL: oofs's unit tests on the volume (exit $?; 124 is the bound)" >&2; exit 1; }
     echo "   oofs built on the volume, and its unit tests passed there"
     built="building oofs"
-    if [ "$long" = 1 ]; then
+    if [ "$cc65" = 1 ]; then
         # cc65's build: thousands of compiles and archives on the volume, about an hour on the runner (oofs issue 23)
         t1=$(date +%s)
-        make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 || { tail -40 "$W/cc65-build.log"; exit 1; }
+        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         "$MNT/cc65/bin/cc65" --version
         printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
         "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"

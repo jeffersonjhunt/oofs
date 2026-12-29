@@ -39,7 +39,9 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   free). When the host is busy the wait for its lock comes on top, up to 30 minutes for a job. Reported, not
   pinned; `--long` has not been measured. Name `fuse` (`--args fuse`, below: `tools/fuse-check.sh`) only if
   `fuse/` changed, or what it calls in the library did. The everyday `fuse` run builds oofs on a volume, not cc65
-  (oofs issue 23): cc65's build took about 63 minutes of run 117's 75, and runs only with `--long`.
+  (oofs issue 23): cc65's build took about 63 minutes of run 117's 75, and runs only when named, as `cc65`.
+  Part names after `fuse` (`--args "fuse fsx"`) run only those parts of the FUSE check; the mark records them.
+  Inside its container the FUSE check is bounded at 80 minutes, so a job cut off at 90 leaves nothing running.
 - **The gate is a run of the workflow's default command on the fleet's Actions runner,** and the commit's mark
   `gate` is its record (the owner, 2026-12-27; issue 17). A project's gate is what its instructions file says
   it is, and for this repository this line says it. The workflow is `.gitea/workflows/gate.yaml`; its default
@@ -92,9 +94,9 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  `fuse` as well: `--args "fuse --long"` is both in one run, with fsx at length and cc65 built on the volume,
-  which a job's 90 minutes may not hold (cc65's build alone took about 63 minutes in run 117; not measured with
-  the rest).
+  `fuse` as well, in **two runs**, as one job's 90 minutes do not hold both (oofs issue 25): `--args "fuse --long"`
+  (check.sh's long stage, then every part of the FUSE check with fsx at length), and `--args "fuse cc65"` (the
+  quick check, then the workloads with cc65 built on the volume: about 63 minutes in run 117).
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.
 - **New tests** guard behaviour someone could plausibly break in real use. Nothing pins incidental figures (sizes,
   counts, timings).
