@@ -79,8 +79,8 @@ runs `tools/check.sh` on a fresh clone, in an image built from [`tools/builder/D
 (pinned: the base by digest, the packages by a snapshot of Debian's archive), and puts the mark `gate` on the
 commit, which is the gate's record. On 2026-12-27 that took 45 seconds on the runner, and 60 from the request to
 the mark; a wait for a busy build host comes on top. When the runner is out of reach, the owner is told: there is
-no fallback. `tools/fuse-check.sh` needs Docker and a FUSE mount, which a job on the runner cannot have (oofs
-issue 19), so it is run by the fleet's gate tool on a build host. [AGENTS.md](AGENTS.md) has the rules and the exit codes; the
+no fallback. `tools/fuse-check.sh` (Docker and a FUSE mount) runs there too, on the build host's Docker, as the
+gate's word `fuse`: `--args fuse` (oofs issue 21). [AGENTS.md](AGENTS.md) has the rules and the exit codes; the
 [runbook](tools/builder/README.md) has what a run needs, the settings, and the undo. All of these need the project's own hosts: anywhere else, run `tools/check.sh` itself.
 
 ```sh
