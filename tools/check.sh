@@ -8,7 +8,8 @@
 #
 #   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
 #   tools/check.sh fuse       the same, then oofs-fuse's tests through the kernel: tools/fuse-check.sh (Docker and
-#                             /dev/fuse: on the runner, the build host's; oofs issue 21)
+#                             /dev/fuse: on the runner, the build host's; oofs issue 21); with --long, its --long
+#                             (fsx at length, and cc65 built on the volume: oofs issue 23)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
 #                             minutes of fuzzing (sanitizer build)
 set -eu
@@ -81,7 +82,7 @@ fi
 
 if [ "$fuse" = 1 ]; then
     step "oofs-fuse through the kernel: tools/fuse-check.sh (smoke, pjdfstest, fsx, workloads, xattrs, single)"
-    sh tools/fuse-check.sh
+    if [ "$long" = 1 ]; then sh tools/fuse-check.sh --long; else sh tools/fuse-check.sh; fi
 fi
 
 printf '\ncheck.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"
