@@ -13,12 +13,13 @@
 #              seed 5's big file past it (O_DIRECT)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
 #              unpacking cc65's source tarball and comparing it; deleting the unpacked tree
-#   cc65-bin, cc65-lib
+#   cc65-lib1, cc65-lib2
 #              the workloads, and half of cc65's build on the volume before the delete, each a run of its own
 #              (cc65's whole build was about an hour on the runner; oofs issues 23 and 25), not in the default
-#              list: cc65-bin builds the compiler, assembler and linker (make bin) and runs the compiler;
-#              cc65-lib builds the libraries and the utilities (make lib util) with a compiler built off the
-#              volume, and compiles and links a program against those libraries
+#              list. cc65-lib1 builds the compiler, assembler and linker (make bin), the utilities (make util)
+#              and the first half of the libraries' targets, runs the compiler, and compiles and links a
+#              program for the C64; cc65-lib2 builds the other half of the libraries' targets, with a compiler
+#              built off the volume. Together they build what cc65's make all does
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -30,7 +31,7 @@ cc65=""
 parts=""
 for a in "$@"; do
     case "$a" in
-    cc65-bin|cc65-lib) cc65=${a#cc65-}; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    cc65-lib1|cc65-lib2) cc65=${a#cc65-}; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
     workloads) case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
     smoke|pjdfstest|fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
@@ -177,19 +178,32 @@ workloads)
         || { echo "FAIL: oofs's unit tests on the volume (exit $?; 124 is the bound)" >&2; exit 1; }
     echo "   oofs built on the volume, and its unit tests passed there"
     built="building oofs"
-    if [ "$cc65" = bin ]; then
-        # cc65's compiler, assembler and linker (its src/: the first half of its make all) built on the volume
-        # (oofs issues 23 and 25)
+    # cc65's libraries in two halves by target, about the same number of files each (oofs issue 25); lib2's are
+    # every target of libsrc's TARGETS not in lib1's, so that the two halves are the whole of its make lib
+    lib1="apple2 atari atmos c64 c65 cbm510 creativision cx16 gamate geos-c-in geos-cbm kim1 lynx mega65 none
+        osic1p pce plus4 sim65c02 vic20"
+    if [ -n "$cc65" ]; then
+        all=$(printf 'targets:\n\t@echo $(TARGETS)\n' | make -s -C "$MNT/cc65/libsrc" -f Makefile -f - targets)
+        lib2=""
+        for t in $all; do
+            case " $(echo $lib1) " in *" $t "*) ;; *) lib2="$lib2 $t" ;; esac
+        done
+    fi
+    if [ "$cc65" = lib1 ]; then
+        # cc65's compiler, assembler and linker (its src/), its utilities (util/) and half of its libraries
+        # (libsrc/) built on the volume: with lib2's half, cc65's make all, whose doc and samples build nothing
         t1=$(date +%s)
-        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" bin >"$W/cc65-build.log" 2>&1 \
-            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's make bin on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        timeout -k 1m 70m sh -c 'make -C "$1" -s -j"$(nproc)" bin util && make -C "$1/libsrc" -s -j"$(nproc)" $2' \
+            cc65-lib1 "$MNT/cc65" "$(echo $lib1)" >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         "$MNT/cc65/bin/cc65" --version
-        echo "   cc65's compiler built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it runs"
-        built="building oofs and cc65's compiler"
-    elif [ "$cc65" = lib ]; then
-        # cc65's libraries and utilities (its libsrc/ and util/: the rest of its make all, whose doc and samples
-        # build nothing) built on the volume; their tools are a compiler built on the container's disk, put into
-        # the tree's bin/ where cc65-bin's run would leave it (oofs issue 25)
+        printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
+        "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
+        echo "   cc65's compiler, utilities and libraries for $(echo $lib1 | wc -w) targets built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
+        built="building oofs and the first half of cc65"
+    elif [ "$cc65" = lib2 ]; then
+        # the other half of cc65's libraries built on the volume; their tools are a compiler built on the
+        # container's disk, put into the tree's bin/ where lib1's build would leave it
         mkdir -p "$W/host"
         rm -rf "$W/host/cc65"
         tar -xJf /opt/cc65.tar.xz -C "$W/host"
@@ -197,13 +211,12 @@ workloads)
             || { rc=$?; tail -40 "$W/cc65-host.log"; echo "FAIL: cc65's make bin off the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         mkdir -p "$MNT/cc65/bin"
         cp "$W/host/cc65/bin/"* "$MNT/cc65/bin/"
+        [ -n "$lib2" ] || { echo "FAIL: no targets left for cc65-lib2" >&2; exit 1; }
         t1=$(date +%s)
-        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" lib util >"$W/cc65-build.log" 2>&1 \
-            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's make lib util on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
-        printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
-        "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
-        echo "   cc65's libraries built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and a program compiles and links against them"
-        built="building oofs and cc65's libraries"
+        timeout -k 1m 70m make -C "$MNT/cc65/libsrc" -s -j"$(nproc)" $lib2 >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's libraries on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        echo "   cc65's libraries for $(echo $lib2 | wc -w) targets built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files)"
+        built="building oofs and the second half of cc65"
     fi
     umnt "$W/work.oofs"
     clean "$W/work.oofs" "$built"

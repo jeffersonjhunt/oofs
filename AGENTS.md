@@ -39,7 +39,7 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   free). When the host is busy the wait for its lock comes on top, up to 30 minutes for a job. Reported, not
   pinned; `--long` has not been measured. Name `fuse` (`--args fuse`, below: `tools/fuse-check.sh`) only if
   `fuse/` changed, or what it calls in the library did. The everyday `fuse` run builds oofs on a volume, not cc65
-  (oofs issue 23): cc65's build took about 63 minutes of run 117's 75, and runs only when named, in two halves, `cc65-bin` and `cc65-lib`.
+  (oofs issue 23): cc65's build took about 63 minutes of run 117's 75, and runs only when named, in two halves, `cc65-lib1` and `cc65-lib2`.
   Part names after `fuse` (`--args "fuse fsx"`) run only those parts of the FUSE check; the mark records them.
   Inside its container the FUSE check is bounded at 80 minutes, so a job cut off at 90 leaves nothing running.
 - **The gate is a run of the workflow's default command on the fleet's Actions runner,** and the commit's mark
@@ -94,13 +94,13 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  the FUSE check at length, in **eight runs**, one after another, as one job's 90 minutes (the wait for the lock
+  the FUSE check at length, in **seven runs**, one after another, as one job's 90 minutes (the wait for the lock
   included) hold none of them together (oofs issue 25):
   - `--args "fuse --long"`: check.sh's long stage (the model, power cuts, 10 minutes of fuzzing), then every
     everyday part of the FUSE check;
-  - `--args "fuse cc65-bin"` and `--args "fuse cc65-lib"`: the workloads with cc65's compiler, then its
-    libraries, built on the volume (the whole build in one run was 67 minutes' job in run 206, after 32 minutes'
-    wait for the lock);
+  - `--args "fuse cc65-lib1"` and `--args "fuse cc65-lib2"`: the workloads with cc65's build on the volume in
+    two halves, its compiler, utilities and half its libraries' targets, then the other half (the whole build in
+    one run was 67 minutes' job in run 206, after 32 minutes' wait for the lock);
   - `--args "fuse fsx-small1"`, `--args "fuse fsx-small2"`, `--args "fuse fsx-flush"`, `--args "fuse fsx-big"`,
     `--args "fuse fsx-direct"`: fsx at a million operations a run, one run a part.
 - **Content** (a doc line, a page's text, a plan): read your own diff, run the one check that reads it or none, push.
