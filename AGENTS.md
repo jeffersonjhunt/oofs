@@ -12,7 +12,7 @@ The rules across the OOCS repositories are in the oocs repository's AGENTS.md. T
   release.model: train
   roles.coordinator: claude-coord
   roles.builder: claude-builder
-  skill.min_version: 1.11.0
+  skill.min_version: 1.14.0
   setup.roles: coordinated
   setup.hub: oocs
   setup.model: none
@@ -46,9 +46,10 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   `gate` is its record (the owner, 2026-12-27; issue 17). A project's gate is what its instructions file says
   it is, and for this repository this line says it. The workflow is `.gitea/workflows/gate.yaml`; its default
   command is `tools/check.sh`, on a fresh clone of the commit, in this repository's builder image
-  (`tools/builder/Dockerfile`), under the build host's gate lock. It is driven with the sdlc skill's `forge.py`
-  (1.11.0 or later, the least version this file asks for above). The workflow is the sdlc gate scaffold 3's
-  text (`forge.py gate init --check` says whether it still is).
+  (`tools/builder/Dockerfile`), holding the build host's gate lock shared: a build host runs two jobs at
+  once. It is driven with the sdlc skill's `forge.py` (1.14.0 or later, the least version this file asks for
+  above). The workflow is the sdlc gate scaffold 4's text (`forge.py gate init --check` says whether it still
+  is).
   - **Push the branch first:** the runner checks out the pushed commit, not the worktree. Then, from the
     worktree:
 
@@ -108,5 +109,8 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   counts, timings).
 - **No mutants, and no breaking the code on purpose to watch a test fail,** but where a test guards something that
   matters and it isn't plain from reading it that it can fail.
-- **One heavy check on a host at a time** (the host's gate lock sees to it, for the runner's jobs and the gate
-  tool's runs alike). No check on main after a merge, if the branch's ran on that main.
+- **Two jobs share a build host** (gate scaffold 4): each holds its gate lock shared and is capped at 12 cores and
+  14 GB. **A timed run asks for a quiet host:** `forge.py gate start oofs ... --cmd '<the bench>' --quiet-host`, or
+  `/gate/gate-quiet` around the timed step (the runbook's "A quiet host for a timed step"). oofs has no timed run
+  today: the FUSE check's and check.sh's seconds are reported, not compared.
+- No check on main after a merge, if the branch's ran on that main.

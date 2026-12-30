@@ -2,7 +2,7 @@
 
 This repository can run its gate as a job on the fleet's Actions runner: `tools/check.sh` on a fresh clone of
 the dispatched commit, in the builder image this folder's Dockerfile describes, under the build host's gate lock.
-The files were written by the sdlc skill's `forge.py gate init` (gate scaffold 3).
+The files were written by the sdlc skill's `forge.py gate init` (gate scaffold 4).
 
 **Until this repository's instructions file says its gate is on the runner, a run here is a try,** and the gate
 is what that file names today. "Moving the gate of record", below, is how that changes.
@@ -28,8 +28,8 @@ environment sheet has the values.
   --docker`; "Docker in the gate job", below): without that it has no socket and no volume at all. A fresh
   clone of exactly the dispatched commit; the wait for the build host's gate lock in the lock's own queue (30
   minutes at most); the command; and the mark `gate` on the commit, only for the default command (with or
-  without args, below) and only when it ran to its end. Its container carries the six `gate.*` labels, so `gate.sh --ps` lists it beside the gate
-  tool's own runs.
+  without args, below) and only when it ran to its end. Its container carries the six `gate.*` labels, which say on
+  a build host whose job it is.
 
 **Whoever can push a branch here and dispatch a run decides what the two jobs do on that branch:** the workflow
 is read at the dispatched ref. In the `image` job that is the build host's Docker socket and the registry's push
@@ -57,8 +57,6 @@ to find it out:
   (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount. The container is named and
   labelled `oofs-fuse-check`, removed by the script's trap when it is stopped, and bounded at 80 minutes inside, so
   a job cut off at 90 leaves nothing running on the host (oofs issue 25).
-- The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
-  every run the host's Docker socket.
 
 What could be avoided is: the image is found by **the Dockerfile's whole SHA-256** as its tag (64 hex digits; no
 other file goes into the image, so the tag is that file's alone), so no other file's image can share the tag by a
@@ -111,7 +109,7 @@ or pullable with the pull login.
 ## This project's tools go in this project's Dockerfile
 
 **A tool the gate's command needs is added to `tools/builder/Dockerfile`, by a pull request here.** Nothing is added to
-the fleet's gate tool, to its image or to a build host for one project's needs, and such a need is not filed
+a build host or to a shared image for one project's needs, and such a need is not filed
 against the fleet's repository: it is met in this file (the owner, 2026-12-28).
 
 **Everything the gate needs is in this image, and a job gets what it asks for.** Three layers: the mirrored
@@ -234,7 +232,8 @@ names it.
      the packages from Debian's snapshot archive; a host that does not reach the archive fails the build.
    - Then the `gate` job: `gate: <sha> checked out`, the command's output, `gate: exit <n>`, and in the last
      step `commit status '<state>' posted`.
-   - A run can wait many minutes for the host's lock (one gate at a time on a build host). When the wait runs
+   - A run can wait many minutes before its command starts: for a free runner, and then for the host's lock
+     while a step has the host quiet ("A quiet host for a timed step", below). When the wait for the lock runs
      out, nothing was run and there is no mark: start it again.
 5. **Start it once more on the same commit:** `the registry has ci/oofs-builder:<tag> ... nothing is built`,
    and the `build` step is skipped. Any later change to the Dockerfile, a comment too, makes a new tag and one
@@ -260,23 +259,52 @@ names it.
   desk's clone (a remote, `origin/main`, another worktree, a user that is not root) fails there: make it
   stand on the commit alone, or have the command step down from root.
 
-`gate.sh --ps` (the fleet's gate tool) lists what runs on the build hosts now, these jobs included.
+## A quiet host for a timed step
+
+**An ordinary gate shares its build host with one other job** (gate scaffold 4): its command holds the host's
+gate lock shared, and so does a second job's, where the host's runner takes two jobs at a time. So **a timed
+step must ask for a quiet host.** A benchmark or a profile that ran beside another job gives a number that
+looks like any other and means nothing.
+
+- **The whole run:** `--quiet-host`, the workflow's input `quiet`:
+
+      forge.py gate start oofs --ref <branch> --sha "$(git rev-parse HEAD)" --cmd '<the bench>' --quiet-host
+
+  The command holds the lock exclusive: it waits until no job holds it (30 minutes at most), and no other job
+  starts on that host until it has ended. With the default command it is still the gate and marks the commit.
+  **A quiet host is not the whole host:** the quiet run's own job is capped like any other (below).
+- **One step inside a command:** `/gate/gate-quiet CMD [ARG...]`, a script the runner mounts into every job.
+  **On a runner from before the shared lock, `/gate/gate-quiet` is not there** and the command fails with
+  `not found` (`--quiet-host` works on such a runner: the step holds the lock exclusive, and says so):
+
+      /gate/gate-quiet make bench
+
+  It gives up the job's shared hold, takes the lock exclusive, runs CMD, takes the shared hold back, and exits
+  with CMD's status. What it says goes to stderr, each line starting `gate-quiet:`.
+  - **Outside a gate job it refuses** (exit 2) and runs nothing: it never runs CMD without the lock. A command
+    that also runs at a desk tests for `/gate/gate-quiet` first.
+  - **Steps side by side in one job take turns** (`make -j`, a test runner's workers): the second waits for
+    the first, and each has the host for the whole of its CMD.
+  - Each wait is 30 minutes at most and comes out of the command's own time. A host that does not get quiet
+    in that time: CMD is not run, exit 2.
+- **Every job is capped at 12 cores and 14 GB**, a quiet one too, on a runner that has the shared lock (one
+  from before it sets no cap). `nproc` in a job still says 24: a build that sizes itself by `nproc` starts 24
+  workers for 12 cores' time, so give it at most 12 (`make -j12`).
 
 ## Moving the gate of record
 
 A project's gate is what its instructions file says it is. Moving it here is the owner's decision, and one pull
 request:
 
-1. **Three green runs beside the old gate.** On three commits, run the gate the instructions file names today
-   and a run here (the default command, no `--cmd`). Each pair agrees: the same result, and when one fails, the
-   same step. Write the three runs' numbers and commits on the issue. A pair that disagrees is the finding:
-   which step, in which image.
+1. **One run here, on the pull request's final commit** (the default command, no `--cmd`), and it passes: the
+   commit has the mark `gate`. A step that fails here and passes under the earlier gate is the finding: which
+   step, in which image.
 2. **The instructions file names the runner as the gate of record,** with how a run is started and followed
    (`forge.py gate start` and `gate wait`, and their exit codes), and that the mark `gate` on the commit is the
-   record. There is no fallback to the fleet's gate tool: when the runner is out of reach, the gate waits for
-   it. Say there, too, what stays off the runner: a gate that needs a device or the screen, an Apple build.
-   A measurement is a run with `--cmd`, which leaves no mark.
-3. **Both in the same pull request,** with the three runs quoted. The owner's merge is the decision.
+   record. There is no fallback: when the runner is out of reach, the gate waits for it, and the owner is
+   told. Say there, too, what stays off the runner: a gate that needs a device or the screen, an Apple build.
+   A measurement is a run with `--cmd`, which leaves no mark; a timed one adds `--quiet-host`.
+3. **Both in the same pull request,** with the run quoted. The owner's merge is the decision.
 
 **The way back** is the same line changed back to the earlier gate, by a pull request. The workflow can stay: its
 runs are tries again.

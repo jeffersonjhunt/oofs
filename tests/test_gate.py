@@ -29,9 +29,9 @@ import os
 import re
 import sys
 
-SCAFFOLD = 3
+SCAFFOLD = 4
 # the SHA-256 of the scaffold's workflow at that version, with this project's own values taken out again
-PINNED = "2ba5c5d8dbdb5be3001a3351e78e62dcf0f3ecd8ba3e563e0373ec96f940e414"
+PINNED = "51c09e887fe83ece622348679094bf335f13ea35a7f429876da4ef5554871acf"
 
 # ---- this project's own: `gate init --check` does not read between these two lines ----
 # Dotted words the Dockerfile and the runbook say that are no host (a file, a library), and public URLs they may
@@ -189,7 +189,8 @@ def version(text):
 # Dotted words the scaffold's own files say that are no host: files, settings, the one public archive.
 SAYABLE = {
     "gate.sh", "gate.yaml", "forge.py", "readme.md", "docker.sock", "ca-certificates.crt", "gate.lock",
-    "gate.lock.holder", "gate.result", "gate.flock-probe", "sources.list", "sources.list.d",
+    "gate.lock.holder", "gate.lock.holder.2", "gate.turn", "gate.result", "gate.flock-probe", "sources.list",
+    "sources.list.d",
     "http.extraheader", "advice.detachedhead", "steps.tag.outputs.build", "steps.tag.outputs.tag",
     "needs.image.outputs.tag", "job.status", "urllib.error", "urllib.request", "os.environ", "sys.exit",
     "re.fullmatch", "json.dumps", "urllib.request.request", "urllib.request.urlopen", "urllib.error.httperror",
