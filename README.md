@@ -308,8 +308,8 @@ here.
 ```sh
 tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads, xattrs, single
 tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs, single
-tools/fuse-check.sh cc65             # the workloads with cc65 built on the volume (about an hour)
-tools/fuse-check.sh fsx-big          # fsx at length (a million operations a run): fsx-small1, fsx-small2, fsx-flush, fsx-big
+tools/fuse-check.sh cc65-bin         # the workloads with cc65's compiler built on the volume; cc65-lib, its libraries
+tools/fuse-check.sh fsx-big          # fsx at length (a million operations a run): fsx-small1, fsx-small2, fsx-flush, fsx-big, fsx-direct
 ```
 
 - **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read
@@ -328,13 +328,14 @@ tools/fuse-check.sh fsx-big          # fsx at length (a million operations a run
   unlisted failure, or a listed one that passes, fails the run.
 - **fsx** (xfstests'): random reads, writes, truncates and mapped reads and writes against a copy in memory, on
   files up to 1 MiB and up to 4 MiB, through the page cache with flushes and with `O_DIRECT` past it; 20,000
-  operations a run. At length, a million operations a run and big files up to 16 MiB, in four parts of their own
-  (`fsx-small1`, `fsx-small2`, `fsx-flush`, `fsx-big`), each a run (oofs issue 25). The operations the driver doesn't have
+  operations a run. At length, a million operations a run and big files up to 16 MiB, in five parts of their own
+  (`fsx-small1`, `fsx-small2`, `fsx-flush`, `fsx-big`, `fsx-direct`), each a run (oofs issue 25). The operations the driver doesn't have
   (fallocate, hole punching and the rest) are left out.
 - **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
   volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;
-  with the part `cc65`, cc65 built on the volume and compiling a program (about an hour on the runner, so a run
-  of its own: oofs issues 23 and 25); then the unpacked tree deleted with `rm -r`. Each build has a bound. Each ends with an unmount and
+  with the part `cc65-bin`, cc65's compiler built on the volume and run, and with `cc65-lib`, its libraries and
+  utilities built there (by a compiler built off it) and a program compiled and linked against them (cc65's whole
+  build was about an hour on the runner, so each half is a run of its own: oofs issues 23 and 25); then the unpacked tree deleted with `rm -r`. Each build has a bound. Each ends with an unmount and
   `fsck.oofs` clean.
 - **Extended attributes kept by real programs** (`xattrs`): a tree with a bundle, types, items (one of 40,000
   bytes), flags (`locked` by `chmod`, `customicon` with its `ICON`, `archived`), Finder info and both dates is

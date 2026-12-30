@@ -10,8 +10,9 @@
 #   tools/check.sh fuse       the same, then oofs-fuse's tests through the kernel: tools/fuse-check.sh (Docker and
 #                             /dev/fuse: on the runner, the build host's; oofs issue 21)
 #   tools/check.sh fuse PART  only those parts of it: smoke, pjdfstest, fsx, workloads, xattrs, single; and the
-#                             release's parts, each a run of its own: cc65 (the workloads with cc65 built on the
-#                             volume) and fsx at length, fsx-small1, fsx-small2, fsx-flush and fsx-big (oofs issue 25)
+#                             release's parts, each a run of its own: cc65-bin and cc65-lib (the workloads with
+#                             cc65's compiler, or its libraries, built on the volume) and fsx at length,
+#                             fsx-small1, fsx-small2, fsx-flush, fsx-big and fsx-direct (oofs issue 25)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
 #                             minutes of fuzzing (sanitizer build)
 set -eu
@@ -22,7 +23,7 @@ for word in "$@"; do
     case $word in
     --long) long=1 ;;
     fuse) fuse=1 ;;
-    smoke|pjdfstest|fsx|workloads|xattrs|single|cc65|fsx-small1|fsx-small2|fsx-flush|fsx-big) parts="$parts $word" ;;
+    smoke|pjdfstest|fsx|workloads|xattrs|single|cc65-bin|cc65-lib|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct) parts="$parts $word" ;;
     *) echo "usage: tools/check.sh [--long] [fuse [PART ...]]" >&2; exit 2 ;;
     esac
 done

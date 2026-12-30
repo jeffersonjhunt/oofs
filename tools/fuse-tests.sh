@@ -6,15 +6,19 @@
 #   smoke      tests/test_fuse.py on both builds (rel, and san: address and undefined sanitizers)
 #   pjdfstest  POSIX conformance, against tests/pjdfstest-expected.txt's expected failures
 #   fsx        random reads, writes and truncates against a copy in memory: five fsx runs of 20,000 operations
-#   fsx-small1, fsx-small2, fsx-flush, fsx-big
-#              fsx at length, a million operations a run, each part a run of its own (about half an hour to 55
-#              minutes on the runner; oofs issue 25), not in the default list: seed 1's and seed 2's small files,
-#              seed 4's through the page cache flushed after each operation, and seed 3's big file through the
-#              cache with seed 5's past it (O_DIRECT)
+#   fsx-small1, fsx-small2, fsx-flush, fsx-big, fsx-direct
+#              fsx at length, a million operations a run, each part a run of its own (about half an hour each on
+#              the runner; oofs issue 25), not in the default list: seed 1's and seed 2's small files, seed 4's
+#              through the page cache flushed after each operation, seed 3's big file through the cache, and
+#              seed 5's big file past it (O_DIRECT)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
 #              unpacking cc65's source tarball and comparing it; deleting the unpacked tree
-#   cc65       the workloads, and cc65 built on the volume before the delete: about an hour on the runner, so a
-#              run of its own (oofs issues 23 and 25), not in the default list
+#   cc65-bin, cc65-lib
+#              the workloads, and half of cc65's build on the volume before the delete, each a run of its own
+#              (cc65's whole build was about an hour on the runner; oofs issues 23 and 25), not in the default
+#              list: cc65-bin builds the compiler, assembler and linker (make bin) and runs the compiler;
+#              cc65-lib builds the libraries and the utilities (make lib util) with a compiler built off the
+#              volume, and compiles and links a program against those libraries
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -22,13 +26,13 @@
 #              volume: getfattr's dumps the same (ARCHIVED too), the bytes the same, and each file's attributes the
 #              values oofs info gives
 set -eu
-cc65=0
+cc65=""
 parts=""
 for a in "$@"; do
     case "$a" in
-    cc65) cc65=1; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    cc65-bin|cc65-lib) cc65=${a#cc65-}; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
     workloads) case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
-    smoke|pjdfstest|fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|xattrs|single) parts="$parts $a" ;;
+    smoke|pjdfstest|fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
@@ -109,7 +113,7 @@ pjdfstest)
     elapsed "$t0"
     ;;
 
-fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big)
+fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct)
     if [ "$part" = fsx ]; then
         n=20000
         big=4194304
@@ -118,7 +122,6 @@ fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big)
         n=1000000
         big=16777216
         runs=${part#fsx-}
-        [ "$runs" != big ] || runs="big direct"
     fi
     step "$part: reads, writes, truncates, mapped reads and writes, against a copy in memory ($runs; -N $n)"
     t0=$(date +%s)
@@ -144,7 +147,7 @@ fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big)
     ;;
 
 workloads)
-    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ "$cc65" = 1 ] && echo ' build cc65;') delete the tree"
+    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ -n "$cc65" ] && echo " build cc65's $cc65;") delete the tree"
     t0=$(date +%s)
     vol "$W/work.oofs" 1G
     mnt "$W/work.oofs"
@@ -174,16 +177,33 @@ workloads)
         || { echo "FAIL: oofs's unit tests on the volume (exit $?; 124 is the bound)" >&2; exit 1; }
     echo "   oofs built on the volume, and its unit tests passed there"
     built="building oofs"
-    if [ "$cc65" = 1 ]; then
-        # cc65's build: thousands of compiles and archives on the volume, about an hour on the runner (oofs issue 23)
+    if [ "$cc65" = bin ]; then
+        # cc65's compiler, assembler and linker (its src/: the first half of its make all) built on the volume
+        # (oofs issues 23 and 25)
         t1=$(date +%s)
-        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 \
-            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" bin >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's make bin on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         "$MNT/cc65/bin/cc65" --version
+        echo "   cc65's compiler built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it runs"
+        built="building oofs and cc65's compiler"
+    elif [ "$cc65" = lib ]; then
+        # cc65's libraries and utilities (its libsrc/ and util/: the rest of its make all, whose doc and samples
+        # build nothing) built on the volume; their tools are a compiler built on the container's disk, put into
+        # the tree's bin/ where cc65-bin's run would leave it (oofs issue 25)
+        mkdir -p "$W/host"
+        rm -rf "$W/host/cc65"
+        tar -xJf /opt/cc65.tar.xz -C "$W/host"
+        timeout -k 1m 20m make -C "$W/host/cc65" -s -j"$(nproc)" bin >"$W/cc65-host.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-host.log"; echo "FAIL: cc65's make bin off the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        mkdir -p "$MNT/cc65/bin"
+        cp "$W/host/cc65/bin/"* "$MNT/cc65/bin/"
+        t1=$(date +%s)
+        timeout -k 1m 70m make -C "$MNT/cc65" -s -j"$(nproc)" lib util >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's make lib util on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
         "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
-        echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
-        built="building oofs and cc65"
+        echo "   cc65's libraries built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and a program compiles and links against them"
+        built="building oofs and cc65's libraries"
     fi
     umnt "$W/work.oofs"
     clean "$W/work.oofs" "$built"

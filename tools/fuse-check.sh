@@ -8,8 +8,10 @@
 #
 #   tools/fuse-check.sh                    everything, quick fsx
 #   tools/fuse-check.sh smoke fsx ...      only those parts: smoke, pjdfstest, fsx, workloads, xattrs, single
-#   tools/fuse-check.sh cc65               the workloads with cc65 built on the volume (about an hour: a run of its own)
-#   tools/fuse-check.sh fsx-small1         fsx at length, a part a run: fsx-small1, fsx-small2, fsx-flush, fsx-big
+#   tools/fuse-check.sh cc65-bin           the workloads with cc65's compiler built on the volume (a run of its own)
+#   tools/fuse-check.sh cc65-lib           the workloads with cc65's libraries built on the volume (a run of its own)
+#   tools/fuse-check.sh fsx-small1         fsx at length, a part a run: fsx-small1, fsx-small2, fsx-flush, fsx-big,
+#                                          fsx-direct
 #
 # The container gets /dev/fuse and CAP_SYS_ADMIN, the least FUSE needs, runs without the host's AppArmor profile
 # (which denies mount: oofs issue 21), has no network, and is removed when it exits (--rm); a mount inside it ends

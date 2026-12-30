@@ -205,9 +205,10 @@ names it.
   it stops a job there whatever the workflow says. So more than 180 is refused.
 - **A gate over 90 minutes is better split into runs by `--args`** than given more time (the owner, 2026-12-28:
   "I would hope we could get testing into chunks not longer than 90 minutes"): each run names its part, each
-  marks the commit and says its words, and a failure costs one part. A release takes six such runs, one after
-  another (oofs issue 25): `--args "fuse --long"`, `--args "fuse cc65"`, and fsx at length as
-  `--args "fuse fsx-small1"`, `"fuse fsx-small2"`, `"fuse fsx-flush"` and `"fuse fsx-big"`.
+  marks the commit and says its words, and a failure costs one part. A release takes eight such runs, one after
+  another (oofs issue 25): `--args "fuse --long"`, cc65's build on the volume as `--args "fuse cc65-bin"` and
+  `"fuse cc65-lib"`, and fsx at length as `--args "fuse fsx-small1"`, `"fuse fsx-small2"`, `"fuse fsx-flush"`,
+  `"fuse fsx-big"` and `"fuse fsx-direct"`.
 - The `image` job has 60 minutes: up to 30 for the lock, the rest for a build.
 
 ## The first run
