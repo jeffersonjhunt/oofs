@@ -8,20 +8,29 @@
 #
 #   tools/check.sh            the gate: a quick model test, a short fuzz run and a short power-cut run
 #   tools/check.sh fuse       the same, then oofs-fuse's tests through the kernel: tools/fuse-check.sh (Docker and
-#                             /dev/fuse: on the runner, the build host's; oofs issue 21); with --long, its --long
-#                             (fsx at length, and cc65 built on the volume: oofs issue 23)
+#                             /dev/fuse: on the runner, the build host's; oofs issue 21)
+#   tools/check.sh fuse PART  only those parts of it: smoke, pjdfstest, fsx, workloads, xattrs, single; and the
+#                             release's parts, each a run of its own: cc65-lib1 and cc65-lib2 (the workloads
+#                             with half of cc65's build on the volume each) and fsx at length,
+#                             fsx-small1, fsx-small2, fsx-flush, fsx-big and fsx-direct (oofs issue 25)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
 #                             minutes of fuzzing (sanitizer build)
 set -eu
 long=0
 fuse=0
+parts=""
 for word in "$@"; do
     case $word in
     --long) long=1 ;;
     fuse) fuse=1 ;;
-    *) echo "usage: tools/check.sh [--long] [fuse]" >&2; exit 2 ;;
+    smoke|pjdfstest|fsx|workloads|xattrs|single|cc65-lib1|cc65-lib2|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct) parts="$parts $word" ;;
+    *) echo "usage: tools/check.sh [--long] [fuse [PART ...]]" >&2; exit 2 ;;
     esac
 done
+if [ -n "$parts" ] && [ "$fuse" = 0 ]; then
+    echo "usage: tools/check.sh [--long] [fuse [PART ...]]: a part of the FUSE check needs fuse" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 start=$(date +%s)
 
@@ -81,8 +90,9 @@ if [ "$long" = 1 ]; then
 fi
 
 if [ "$fuse" = 1 ]; then
-    step "oofs-fuse through the kernel: tools/fuse-check.sh (smoke, pjdfstest, fsx, workloads, xattrs, single)"
-    if [ "$long" = 1 ]; then sh tools/fuse-check.sh --long; else sh tools/fuse-check.sh; fi
+    step "oofs-fuse through the kernel: tools/fuse-check.sh (${parts# }$([ -n "$parts" ] || echo 'smoke, pjdfstest, fsx, workloads, xattrs, single'))"
+    # $parts unquoted: the part names, each a word
+    sh tools/fuse-check.sh $parts
 fi
 
 printf '\ncheck.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"

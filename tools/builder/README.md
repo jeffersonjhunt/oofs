@@ -54,7 +54,9 @@ to find it out:
   (runs 11 and 12 did). The `gate` job has **the build host's Docker socket** again (root on the host), for the
   FUSE check (`gate init --docker`; oofs issue 21): `tools/fuse-check.sh` builds its own image there and runs its
   one container (`--rm`, `--network none`, `/dev/fuse`, `SYS_ADMIN`) **without AppArmor**
-  (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount.
+  (`--security-opt apparmor=unconfined`), as the hosts' default profile denies mount. The container is named and
+  labelled `oofs-fuse-check`, removed by the script's trap when it is stopped, and bounded at 80 minutes inside, so
+  a job cut off at 90 leaves nothing running on the host (oofs issue 25).
 - The agents' accounts have the same reach on the build hosts today through the fleet's gate tool, which gives
   every run the host's Docker socket.
 
@@ -203,7 +205,10 @@ names it.
   it stops a job there whatever the workflow says. So more than 180 is refused.
 - **A gate over 90 minutes is better split into runs by `--args`** than given more time (the owner, 2026-12-28:
   "I would hope we could get testing into chunks not longer than 90 minutes"): each run names its part, each
-  marks the commit and says its words, and a failure costs one part.
+  marks the commit and says its words, and a failure costs one part. A release takes eight such runs, one after
+  another (oofs issue 25): `--args "fuse --long"`, cc65's build on the volume as `--args "fuse cc65-lib1"` and
+  `"fuse cc65-lib2"`, and fsx at length as `--args "fuse fsx-small1"`, `"fuse fsx-small2"`, `"fuse fsx-flush"`,
+  `"fuse fsx-big"` and `"fuse fsx-direct"`.
 - The `image` job has 60 minutes: up to 30 for the lock, the rest for a build.
 
 ## The first run

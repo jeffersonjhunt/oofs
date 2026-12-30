@@ -5,10 +5,21 @@
 #
 #   smoke      tests/test_fuse.py on both builds (rel, and san: address and undefined sanitizers)
 #   pjdfstest  POSIX conformance, against tests/pjdfstest-expected.txt's expected failures
-#   fsx        random reads, writes and truncates against a copy in memory (--long: at length)
+#   fsx        random reads, writes and truncates against a copy in memory: five fsx runs of 20,000 operations
+#   fsx-small1, fsx-small2, fsx-flush, fsx-big, fsx-direct
+#              fsx at length, a million operations a run, each part a run of its own (about half an hour each on
+#              the runner; oofs issue 25), not in the default list: seed 1's and seed 2's small files, seed 4's
+#              through the page cache flushed after each operation, seed 3's big file through the cache, and
+#              seed 5's big file past it (O_DIRECT)
 #   workloads  git clone of this repository from a bundle, building it on the volume and running its tests;
-#              unpacking cc65's source tarball and comparing it; building cc65 on the volume (--long only: about
-#              an hour on the runner, oofs issue 23); deleting the unpacked tree
+#              unpacking cc65's source tarball and comparing it; deleting the unpacked tree
+#   cc65-lib1, cc65-lib2
+#              the workloads, and half of cc65's build on the volume before the delete, each a run of its own
+#              (cc65's whole build was about an hour on the runner; oofs issues 23 and 25), not in the default
+#              list. cc65-lib1 builds the compiler, assembler and linker (make bin), the utilities (make util)
+#              and the first half of the libraries' targets, runs the compiler, and compiles and links a
+#              program for the C64; cc65-lib2 builds the other half of the libraries' targets, with a compiler
+#              built off the volume. Together they build what cc65's make all does
 #   xattrs     extended attributes kept by real programs: a tree with types, items, flags, Finder info and dates
 #              copied with cp -a on the volume, and through tar --xattrs to a second volume; getfattr's dumps the same
 #              (but ARCHIVED after tar, which writes a file's data after its attributes)
@@ -16,12 +27,13 @@
 #              volume: getfattr's dumps the same (ARCHIVED too), the bytes the same, and each file's attributes the
 #              values oofs info gives
 set -eu
-long=0
+cc65=""
 parts=""
 for a in "$@"; do
     case "$a" in
-    --long) long=1 ;;
-    smoke|pjdfstest|fsx|workloads|xattrs|single) parts="$parts $a" ;;
+    cc65-lib1|cc65-lib2) cc65=${a#cc65-}; case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    workloads) case " $parts " in *" workloads "*) ;; *) parts="$parts workloads" ;; esac ;;
+    smoke|pjdfstest|fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct|xattrs|single) parts="$parts $a" ;;
     *) echo "fuse-tests.sh: unknown argument $a" >&2; exit 16 ;;
     esac
 done
@@ -39,7 +51,8 @@ cleanup() {
         fusermount3 -u "$mounted" 2>/dev/null || true
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
 
 step() { printf '\n== %s\n' "$*"; }
 elapsed() { printf '   (%ss)\n' "$(( $(date +%s) - $1 ))"; }
@@ -101,36 +114,41 @@ pjdfstest)
     elapsed "$t0"
     ;;
 
-fsx)
-    step "fsx: reads, writes, truncates, mapped reads and writes, against a copy in memory (-N $([ "$long" = 1 ] && echo 1000000 || echo 20000))"
+fsx|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct)
+    if [ "$part" = fsx ]; then
+        n=20000
+        big=4194304
+        runs="small1 small2 big flush direct"
+    else
+        n=1000000
+        big=16777216
+        runs=${part#fsx-}
+    fi
+    step "$part: reads, writes, truncates, mapped reads and writes, against a copy in memory ($runs; -N $n)"
     t0=$(date +%s)
     vol "$W/fsx.oofs" 256M
     mnt "$W/fsx.oofs"
     # no fallocate, hole punching, zero, collapse or insert range, clone, dedupe, copy or exchange range: the
     # driver has none of them (fsx would see EOPNOTSUPP)
     nofeat="-F -H -z -C -I -J -B -E -0"
-    if [ "$long" = 1 ]; then
-        n=1000000
-        big=16777216
-    else
-        n=20000
-        big=4194304
-    fi
-    for seed in 1 2; do
-        fsx -q $nofeat -N "$n" -S "$seed" -l 1048576 -P "$W" "$MNT/fsx-small-$seed"
+    for run in $runs; do
+        case $run in
+        small1) fsx -q $nofeat -N "$n" -S 1 -l 1048576 -P "$W" "$MNT/fsx-small-1" ;;
+        small2) fsx -q $nofeat -N "$n" -S 2 -l 1048576 -P "$W" "$MNT/fsx-small-2" ;;
+        big) fsx -q $nofeat -N "$n" -S 3 -l "$big" -o 262144 -P "$W" "$MNT/fsx-big" ;;
+        # through the page cache, flushed and invalidated after each operation; and with O_DIRECT, past it, so
+        # that every read is the driver's (fsx's close-and-reopen, -c, needs drop_caches, which a container can't)
+        flush) fsx -q $nofeat -N "$n" -S 4 -f -l 1048576 -P "$W" "$MNT/fsx-flush" ;;
+        direct) fsx -q $nofeat -N "$n" -S 5 -Z -R -W -r 4096 -w 4096 -t 4096 -l "$big" -P "$W" "$MNT/fsx-direct" ;;
+        esac
     done
-    fsx -q $nofeat -N "$n" -S 3 -l "$big" -o 262144 -P "$W" "$MNT/fsx-big"
-    # through the page cache, flushed and invalidated after each operation; and with O_DIRECT, past it, so
-    # that every read is the driver's (fsx's close-and-reopen, -c, needs drop_caches, which a container can't)
-    fsx -q $nofeat -N "$n" -S 4 -f -l 1048576 -P "$W" "$MNT/fsx-flush"
-    fsx -q $nofeat -N "$n" -S 5 -Z -R -W -r 4096 -w 4096 -t 4096 -l "$big" -P "$W" "$MNT/fsx-direct"
     umnt "$W/fsx.oofs"
-    clean "$W/fsx.oofs" fsx
+    clean "$W/fsx.oofs" "$part"
     elapsed "$t0"
     ;;
 
 workloads)
-    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ "$long" = 1 ] && echo ' build cc65;') delete the tree"
+    step "workloads: git clone, build and test oofs on the volume; untar cc65 and compare;$([ -n "$cc65" ] && echo " build cc65's $cc65;") delete the tree"
     t0=$(date +%s)
     vol "$W/work.oofs" 1G
     mnt "$W/work.oofs"
@@ -152,19 +170,53 @@ workloads)
     clean "$W/work.oofs" "untar"
 
     mnt "$W/work.oofs"
-    make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins
-    (cd "$MNT/oofs" && build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null)
+    # each build on the volume has a bound, so a hang in the driver ends here, with the log's tail, and not when
+    # the job is cut off (oofs issue 25)
+    timeout -k 1m 10m make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins \
+        >"$W/oofs-build.log" 2>&1 || { rc=$?; tail -40 "$W/oofs-build.log"; echo "FAIL: oofs's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+    (cd "$MNT/oofs" && timeout -k 1m 10m sh -c 'build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null') \
+        || { echo "FAIL: oofs's unit tests on the volume (exit $?; 124 is the bound)" >&2; exit 1; }
     echo "   oofs built on the volume, and its unit tests passed there"
     built="building oofs"
-    if [ "$long" = 1 ]; then
-        # cc65's build: thousands of compiles and archives on the volume, about an hour on the runner (oofs issue 23)
+    # cc65's libraries in two halves by target, about the same number of files each (oofs issue 25); lib2's are
+    # every target of libsrc's TARGETS not in lib1's, so that the two halves are the whole of its make lib
+    lib1="apple2 atari atmos c64 c65 cbm510 creativision cx16 gamate geos-c-in geos-cbm kim1 lynx mega65 none
+        osic1p pce plus4 sim65c02 vic20"
+    if [ -n "$cc65" ]; then
+        all=$(printf 'targets:\n\t@echo $(TARGETS)\n' | make -s -C "$MNT/cc65/libsrc" -f Makefile -f - targets)
+        lib2=""
+        for t in $all; do
+            case " $(echo $lib1) " in *" $t "*) ;; *) lib2="$lib2 $t" ;; esac
+        done
+    fi
+    if [ "$cc65" = lib1 ]; then
+        # cc65's compiler, assembler and linker (its src/), its utilities (util/) and half of its libraries
+        # (libsrc/) built on the volume: with lib2's half, cc65's make all, whose doc and samples build nothing
         t1=$(date +%s)
-        make -C "$MNT/cc65" -s -j"$(nproc)" >"$W/cc65-build.log" 2>&1 || { tail -40 "$W/cc65-build.log"; exit 1; }
+        timeout -k 1m 70m sh -c 'make -C "$1" -s -j"$(nproc)" bin util && make -C "$1/libsrc" -s -j"$(nproc)" $2' \
+            cc65-lib1 "$MNT/cc65" "$(echo $lib1)" >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         "$MNT/cc65/bin/cc65" --version
         printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
         "$MNT/cc65/bin/cl65" -t c64 -o "$MNT/t.prg" "$MNT/t.c"
-        echo "   cc65 built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
-        built="building oofs and cc65"
+        echo "   cc65's compiler, utilities and libraries for $(echo $lib1 | wc -w) targets built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files), and it compiles"
+        built="building oofs and the first half of cc65"
+    elif [ "$cc65" = lib2 ]; then
+        # the other half of cc65's libraries built on the volume; their tools are a compiler built on the
+        # container's disk, put into the tree's bin/ where lib1's build would leave it
+        mkdir -p "$W/host"
+        rm -rf "$W/host/cc65"
+        tar -xJf /opt/cc65.tar.xz -C "$W/host"
+        timeout -k 1m 20m make -C "$W/host/cc65" -s -j"$(nproc)" bin >"$W/cc65-host.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-host.log"; echo "FAIL: cc65's make bin off the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        mkdir -p "$MNT/cc65/bin"
+        cp "$W/host/cc65/bin/"* "$MNT/cc65/bin/"
+        [ -n "$lib2" ] || { echo "FAIL: no targets left for cc65-lib2" >&2; exit 1; }
+        t1=$(date +%s)
+        timeout -k 1m 70m make -C "$MNT/cc65/libsrc" -s -j"$(nproc)" $lib2 >"$W/cc65-build.log" 2>&1 \
+            || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's libraries on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
+        echo "   cc65's libraries for $(echo $lib2 | wc -w) targets built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files)"
+        built="building oofs and the second half of cc65"
     fi
     umnt "$W/work.oofs"
     clean "$W/work.oofs" "$built"

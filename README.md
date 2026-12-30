@@ -297,7 +297,8 @@ counters, as a write does, but not the modification date. The refusals:
 
 `tools/fuse-check.sh` runs `oofs-fuse`'s tests where neither FUSE nor libfuse 3 needs installing: in a Docker
 container given `/dev/fuse` and `CAP_SYS_ADMIN`, the least FUSE needs (no `--privileged`, no other capability, no
-AppArmor or seccomp change), with no network, removed when it exits. Its image is
+seccomp change; AppArmor's default profile is left off, as Debian 13's denies `mount`), with no network, removed
+when it exits, and bounded at 80 minutes inside. Its image is
 [`tools/docker/Dockerfile`](tools/docker/Dockerfile): Debian 13 pinned by digest, with build-essential,
 libfuse3-dev, fuse3, attr, pkg-config and Python 3 from Debian's archive, and pjdfstest, fsx (from xfstests) and cc65's
 source fetched from their public repositories at pinned commits when the image is built. The working tree goes in
@@ -306,8 +307,9 @@ here.
 
 ```sh
 tools/fuse-check.sh                  # everything: smoke, pjdfstest, fsx (quick), workloads, xattrs, single
-tools/fuse-check.sh --long           # fsx at a million operations a run, and cc65 built on the volume
 tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, workloads, xattrs, single
+tools/fuse-check.sh cc65-lib1        # the workloads with half of cc65 built on the volume; cc65-lib2, the other half
+tools/fuse-check.sh fsx-big          # fsx at length (a million operations a run): fsx-small1, fsx-small2, fsx-flush, fsx-big, fsx-direct
 ```
 
 - **The smoke test** (`tests/test_fuse.py`, on both builds): files of 0 bytes to 3 MiB and folders written and read
@@ -325,13 +327,16 @@ tools/fuse-check.sh smoke fsx        # only some parts: smoke, pjdfstest, fsx, w
   mount's owner and modes, no links, no special files, two-second dates, folders' link count, no holes); an
   unlisted failure, or a listed one that passes, fails the run.
 - **fsx** (xfstests'): random reads, writes, truncates and mapped reads and writes against a copy in memory, on
-  files up to 1 MiB and up to 4 MiB (16 MiB with `--long`), through the page cache with flushes and with
-  `O_DIRECT` past it; 20,000 operations a run, a million with `--long`. The operations the driver doesn't have
+  files up to 1 MiB and up to 4 MiB, through the page cache with flushes and with `O_DIRECT` past it; 20,000
+  operations a run. At length, a million operations a run and big files up to 16 MiB, in five parts of their own
+  (`fsx-small1`, `fsx-small2`, `fsx-flush`, `fsx-big`, `fsx-direct`), each a run (oofs issue 25). The operations the driver doesn't have
   (fallocate, hole punching and the rest) are left out.
 - **Real workloads:** `git clone` of this repository from the bundle and `git fsck`; this repository built on the
   volume and its unit tests run there; cc65's source tarball unpacked and compared with a copy off the volume;
-  with `--long`, cc65 built on the volume and compiling a program (about an hour on the runner, so not in the
-  everyday run: oofs issue 23); then the unpacked tree deleted with `rm -r`. Each ends with an unmount and
+  with the part `cc65-lib1`, cc65's compiler, utilities and half its libraries' targets built on the volume and a
+  program compiled and linked there, and with `cc65-lib2`, the other half of its libraries built there (by a
+  compiler built off it): together, cc65's `make all` (its whole build was about an hour on the runner, so each
+  half is a run of its own: oofs issues 23 and 25); then the unpacked tree deleted with `rm -r`. Each build has a bound. Each ends with an unmount and
   `fsck.oofs` clean.
 - **Extended attributes kept by real programs** (`xattrs`): a tree with a bundle, types, items (one of 40,000
   bytes), flags (`locked` by `chmod`, `customicon` with its `ICON`, `archived`), Finder info and both dates is
