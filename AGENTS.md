@@ -94,7 +94,7 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
   - Nothing private goes in either file: this repository is mirrored publicly. The registry, the images and the
     logins come from the forge's variables and secrets.
 - **A release, or a change to the on-disk format, the intent log or crash recovery:** `tools/check.sh --long` and
-  the FUSE check at length, in **seven runs**, one after another, as one job's 90 minutes (the wait for the lock
+  the FUSE check at length, in **eight runs**, one after another, as one job's 90 minutes (the wait for the lock
   included) hold none of them together (oofs issue 25):
   - `--args "fuse --long"`: check.sh's long stage (the model, power cuts, 10 minutes of fuzzing), then every
     everyday part of the FUSE check;
