@@ -1,4 +1,4 @@
-# sdlc gate scaffold: 3
+# sdlc gate scaffold: 4
 # sdlc gate test: tests/test_gate.py
 #
 # This repository's gate as an Actions job on the fleet's runner: the default command on a fresh clone of the
@@ -42,6 +42,12 @@
 #     BuildKit secrets, never as build arguments, and the Dockerfile fetches the data itself. The tag covers
 #     GATE_DATA's text. Without the variable none of the three reaches the build.
 #
+# The gate lock has two modes. A command, and a build, hold it shared: a build host may run two jobs. A timed
+# step gets the host to itself, in one of two ways: the input `quiet` (the whole command holds the lock
+# exclusive), or `/gate/gate-quiet CMD` inside the command (that one step does), a script the runner mounts into
+# every job. On a runner from before the shared lock (no turnstile at /gate) every job holds the lock exclusive,
+# as it did then, and says so.
+#
 # The steps named `checkout`, `gate` and `commit status`, the labels on the gate job's container, and the script
 # of the image job's `build` step are the forge repository's workflow's (forge: .gitea/workflows/gate.yaml), where
 # they are tested against a real lock and have run on a build host. They are changed there first, never only
@@ -64,6 +70,9 @@ on:
       runner:
         description: "build = any build host; build-1 = that one"
         default: "build"
+      quiet:
+        description: "true = the command runs on a quiet host: no other job on that host until it has ended (a timed run)"
+        default: "false"
 
 # one gate at a time for a ref: a second dispatch for the same ref waits for the first
 concurrency:
@@ -79,7 +88,8 @@ env:
 jobs:
   image:
     runs-on: ${{ inputs.runner }}
-    # a build waits for the host's gate lock, 30 minutes at most (GATE_WAIT), and then has half an hour
+    # a build holds the host's gate lock shared, so it does not wait for other jobs. It can wait for a step that
+    # has the host quiet, or for a gate.sh run: 30 minutes at most (GATE_WAIT), and then it has half an hour
     timeout-minutes: 60
     container:
       # the fleet's tools image: sh, git, the docker command with its build plugin, flock, sha256sum (the runbook
@@ -173,9 +183,9 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
       # Only when the registry has none. A build is load on the host, so it takes the build host's gate lock, by
-      # the gate step's own script (below, in the gate job): the same wait in the lock's queue, the same holder's
-      # record. What runs under the lock is GATE_CMD: a login of its own (removed as the tag step's is), the build,
-      # and the push. The tag is the tag step's.
+      # the gate step's own script (below, in the gate job): shared, the same wait in the lock's queue, the same
+      # holder's record. What runs under the lock is GATE_CMD: a login of its own (removed as the tag step's is),
+      # the build, and the push. The tag is the tag step's.
       # - With no image files the build is from the Dockerfile alone, on docker's input: no build context.
       # - With image files, they are copied into a folder of this step's own, under their paths, and that folder
       #   is the build's context: nothing else of the repository can reach the image. It is removed with the
@@ -263,72 +273,143 @@ jobs:
               echo "gate: args are words for the default command, and this run names a command of its own (which holds its own words): refused, nothing was run"; exit 2; }
             cmd="$GATE_CMD $args" ;;
           esac
+          # A whole run on a quiet host: the input `quiet`. (The image job's build step runs this script too, and
+          # is never quiet: a build is load, not a timed step.)
+          case ${GATE_QUIET:-false} in
+            true) quiet=1 ;;
+            false|'') quiet='' ;;
+            *) echo "gate: the input quiet is true or false: refused, nothing was run"; exit 2 ;;
+          esac
           cd src
-          lock=/gate/gate.lock rec=/gate/gate.lock.holder
-          [ -e "$lock" ] && [ -e "$rec" ] || {
+          lock=/gate/gate.lock turn=/gate/gate.turn recs="/gate/gate.lock.holder /gate/gate.lock.holder.2"
+          [ -e "$lock" ] && [ -e "${recs% *}" ] || {
             echo "gate: this runner does not mount the host's gate lock at /gate: refused, nothing was run"; exit 2; }
-          holder() {
-            if ! flock -sn "$rec" true 2>/dev/null && [ -s "$rec" ]; then head -n 1 "$rec" | tr -d '\000-\037\177'
-            else echo "an unknown holder (it left no record)"; fi
+          # The holders' records: one file for each holder, kept locked by it for as long as it holds the gate lock,
+          # and only so long. A record nobody has locked is stale and is not a holder, as gate.sh reads its one.
+          rec=''
+          holders() {
+            h=''
+            for r in $recs; do
+              [ "$r" != "$rec" ] && [ -s "$r" ] || continue
+              flock -sn "$r" true 2>/dev/null || h="$h${h:+; }$(head -n 1 "$r" | tr -d '\000-\037\177')"
+            done
+            echo "${h:-an unknown holder (it left no record)}"
           }
-          # The wait is in the lock's own queue: a blocking flock, bounded by GATE_WAIT, as gate.sh's waiters do. A
-          # blocked waiter is handed the lock in its turn; a loop of tries is not in the queue, and never gets the
-          # lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is found by one try on a
-          # file of this job's own that nobody holds, which costs no wait, and only then the wait is a loop of tries.
-          exec 9< "$lock"
-          waited=0
-          if ! flock -n 9; then
-            if [ "$GATE_WAIT" -le 0 ]; then
-              echo "gate: waited 0s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
-            fi
-            echo "gate: waiting up to ${GATE_WAIT}s for this host's gate lock, held by $(holder)"
-            has_w=''
-            if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=1; fi
-            rm -f "$probe"
-            if [ -n "$has_w" ]; then
-              echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
-              t0=$(date +%s)
-              flock -w "$GATE_WAIT" 9 || waited=timeout
-              t1=$(date +%s)
-              if [ "$waited" = timeout ]; then
-                echo "gate: waited $((t1 - t0))s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+          # Every wait is in the lock's own queue: a blocking flock, bounded by what is left of GATE_WAIT, as
+          # gate.sh's waiters do. A blocked waiter is handed the lock in its turn; a loop of tries is not in the
+          # queue, and never gets the lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is
+          # found by one try on a file of this job's own that nobody holds, which costs no wait, and only then the
+          # wait is a loop of tries. GATE_WAIT bounds the two waits together, the turnstile's and the lock's.
+          left=$GATE_WAIT waited=0 has_w='' did_wait=''
+          take() {   # take DESCRIPTOR -s|-x: 0 with the lock, 1 when the time has passed
+            did_wait=1
+            if [ -z "$has_w" ]; then
+              has_w=no
+              if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=yes; fi
+              rm -f "$probe"
+              if [ "$has_w" = yes ]; then
+                echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
+              else
+                echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
               fi
-              waited=$((t1 - t0))
-            else
-              echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
-              until flock -n 9; do
-                if [ "$waited" -ge "$GATE_WAIT" ]; then
-                  echo "gate: waited ${waited}s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
-                fi
-                sleep "$GATE_POLL"
-                waited=$((waited + GATE_POLL))
-              done
             fi
-            echo "gate: got this host's gate lock after ${waited}s"
-          fi
-          wrote=''
-          if [ -w "$rec" ]; then
-            exec 8>> "$rec"; flock 8
-            echo "$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')" > "$rec" && wrote=1
+            got=1
+            if [ "$has_w" = yes ]; then
+              t0=$(date +%s)
+              if flock -w "$left" "$2" "$1"; then got=0; fi
+              waited=$((waited + $(date +%s) - t0))
+            else
+              tried=0
+              while :; do
+                if flock -n "$2" "$1"; then got=0; break; fi
+                [ "$tried" -lt "$left" ] || break
+                sleep "$GATE_POLL"
+                tried=$((tried + GATE_POLL))
+              done
+              waited=$((waited + tried))
+            fi
+            left=$((GATE_WAIT - waited))
+            [ "$left" -gt 0 ] || left=0
+            return $got
+          }
+          gone() { echo "gate: waited ${waited}s: $1: nothing was run"; exit 2; }
+          # The lock has two modes. An ordinary command, and a build, hold it SHARED: two jobs may run on a host.
+          # A quiet run holds it EXCLUSIVE: it waits until no job holds it, and no job starts until it has ended.
+          # The turnstile, a second lock file, keeps a stream of jobs from starving a quiet step: every job passes
+          # it (holds it for the instant in which it takes the gate lock), and a step that wants the host quiet
+          # holds it while it waits, so a job that comes later queues behind it. The order is always the same, the
+          # turnstile and then the lock, and never the turnstile while a lock is held: nothing can deadlock.
+          # A runner that mounts no turnstile is one from before the shared lock: there this job does what every
+          # job did then, and takes the lock exclusive.
+          exec 9< "$lock"
+          if [ -e "$turn" ]; then
+            if [ -n "$quiet" ]; then mode=-x; else mode=-s; fi
+            exec 7< "$turn"
+            if ! flock -n 7; then
+              ahead="a step that waits for a quiet host is ahead of this job at this host's turnstile (or a job that takes its turn there)"
+              [ "$left" -gt 0 ] || gone "$ahead, and the gate lock is held by $(holders)"
+              echo "gate: waiting up to ${left}s: $ahead; the gate lock is held by $(holders)"
+              take 7 -x || gone "$ahead, and the gate lock is still held by $(holders)"
+            fi
           else
-            # the record is left alone and unlocked: a record nobody has locked is stale to gate.sh, not a holder
-            echo "gate: the lock is held, but this job may not write its holder's record: a waiting run will see an unknown holder"
+            mode=-x
           fi
-          # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
+          if ! flock -n "$mode" 9; then
+            [ "$left" -gt 0 ] || gone "this host's gate lock is still held by $(holders)"
+            echo "gate: waiting up to ${left}s for this host's gate lock, held by $(holders)"
+            take 9 "$mode" || gone "this host's gate lock is still held by $(holders)"
+          fi
+          [ ! -e "$turn" ] || exec 7<&-
+          [ -z "$did_wait" ] || echo "gate: got this host's gate lock after ${waited}s"
+          if [ ! -e "$turn" ]; then
+            echo "gate: this runner mounts no turnstile (/gate/gate.turn): it is from before the shared lock. The gate lock is held exclusive, as it was then: one job at a time on this host"
+          elif [ -n "$quiet" ]; then
+            echo "gate: quiet: the gate lock is held exclusive: no other job runs on this host until this command has ended"
+          else
+            echo "gate: the gate lock is held shared: another job may run on this host beside this one. A timed step asks for a quiet host with /gate/gate-quiet CMD"
+          fi
+          # This job's record: the first that nobody keeps locked and that this job may write. A second look, a
+          # second later, when none was free: a waiter that reads a record has it locked for that instant.
+          for r in $recs wait $recs; do
+            if [ "$r" = wait ]; then sleep 1; continue; fi
+            [ -w "$r" ] || continue
+            exec 8>> "$r"
+            if flock -n 8; then rec=$r; break; fi
+            exec 8>&-
+          done
+          line="$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')"
+          if [ -n "$rec" ]; then
+            echo "$line${quiet:+, with the host quiet}" > "$rec"
+          else
+            # no record is locked for this job: a record nobody has locked is stale to gate.sh, not a holder
+            echo "gate: the lock is held, but this job may not write its holder's record, or each record is another holder's: a waiting run will not see this job by name"
+          fi
+          # The command does not get the runner's own tokens. It keeps the lock's descriptor (9) and the record's
+          # (8): the lock and the record last until the command's last process has ended, also when this step is
+          # killed, and /gate/gate-quiet changes the hold of both for one step. For that script: GATE_RECORD names
+          # the record, GATE_RECORD_LINE is this job's line in it (the script writes that, never what it reads in a
+          # record), and GATE_JOB tells this job from any other (its steps on a quiet host take turns by it).
           s=0
-          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$cmd" ) 8<&- || s=$?
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+            GATE_RECORD=$rec GATE_RECORD_LINE=$line GATE_JOB=$$-$(date +%s); export GATE_RECORD GATE_RECORD_LINE GATE_JOB
+            exec sh -c "$cmd" ) || s=$?
           echo "exit $s" > "$res"
-          [ -z "$wrote" ] || : > "$rec"
+          # emptied only while it is still this job's (a gate-quiet step that could not take it back left it to another)
+          if [ -n "$rec" ] && flock -n 8; then : > "$rec"; fi
           echo "gate: exit $s"
           exit $s
 
   gate:
     needs: image
     runs-on: ${{ inputs.runner }}
-    # The wait for the host's gate lock is 30 minutes at most (GATE_WAIT, as gate.sh's); the command gets what is
-    # left of the minutes below: with the default 90, an hour after a full wait, less the seconds of the
-    # checkout. `gate init --timeout` sets them; the runner stops any job at its own limit whatever is written
-    # here (the runbook says what that is). This line is the gate job's time limit:
+    # The command holds the host's gate lock shared, so it does not wait for other jobs' commands. It can wait
+    # for a step that has the host quiet, or for a gate.sh run; a quiet run waits for every job on the host. Each
+    # is 30 minutes at most (GATE_WAIT, as gate.sh's), for the turnstile and the lock together; the command gets
+    # what is left of the minutes below: with the default 90, an hour after a full wait, less the seconds of the
+    # checkout. A wait of /gate/gate-quiet inside the command (30 minutes at most, and as much again to take the
+    # shared hold back) comes out of the command's own time. `gate init --timeout` sets the minutes; the runner
+    # stops any job at its own limit whatever is written here (the runbook says what that is).
+    # This line is the gate job's time limit:
     timeout-minutes: 90
     container:
       image: ${{ vars.CI_REGISTRY }}/ci/oofs-builder:${{ needs.image.outputs.tag }}
@@ -387,14 +468,16 @@ jobs:
           echo "gate: $SHA checked out"
 
       # gate.sh --host runs on the same hosts (the gates of projects that have not moved yet), so the check runs
-      # under the build host's own gate lock, which the runner mounts at /gate: this job and a gate.sh run never
-      # overlap on a host. The holder's record is one line in gate.sh's form, kept locked while the check runs and
+      # under the build host's own gate lock, which the runner mounts at /gate: shared with other jobs, and never
+      # beside a gate.sh run or a step that has the host quiet, which hold it exclusive. The holder's record is
+      # one line in gate.sh's form, in a record file of this job's own, kept locked while the check runs and
       # emptied afterwards. The command keeps the lock's descriptor: the lock lasts until the command's last
       # process has ended, also when this step is killed.
       - name: gate
         env:
           GATE_CMD: ${{ inputs.command }}
           GATE_ARGS: ${{ inputs.args }}
+          GATE_QUIET: ${{ inputs.quiet }}
           GATE_WAIT: "1800"
           GATE_POLL: "5"
           WHAT: ${{ gitea.repository }} (${{ gitea.ref_name }}) from ${{ gitea.actor }}@actions-run-${{ gitea.run_id }}
@@ -415,62 +498,129 @@ jobs:
               echo "gate: args are words for the default command, and this run names a command of its own (which holds its own words): refused, nothing was run"; exit 2; }
             cmd="$GATE_CMD $args" ;;
           esac
+          # A whole run on a quiet host: the input `quiet`. (The image job's build step runs this script too, and
+          # is never quiet: a build is load, not a timed step.)
+          case ${GATE_QUIET:-false} in
+            true) quiet=1 ;;
+            false|'') quiet='' ;;
+            *) echo "gate: the input quiet is true or false: refused, nothing was run"; exit 2 ;;
+          esac
           cd src
-          lock=/gate/gate.lock rec=/gate/gate.lock.holder
-          [ -e "$lock" ] && [ -e "$rec" ] || {
+          lock=/gate/gate.lock turn=/gate/gate.turn recs="/gate/gate.lock.holder /gate/gate.lock.holder.2"
+          [ -e "$lock" ] && [ -e "${recs% *}" ] || {
             echo "gate: this runner does not mount the host's gate lock at /gate: refused, nothing was run"; exit 2; }
-          holder() {
-            if ! flock -sn "$rec" true 2>/dev/null && [ -s "$rec" ]; then head -n 1 "$rec" | tr -d '\000-\037\177'
-            else echo "an unknown holder (it left no record)"; fi
+          # The holders' records: one file for each holder, kept locked by it for as long as it holds the gate lock,
+          # and only so long. A record nobody has locked is stale and is not a holder, as gate.sh reads its one.
+          rec=''
+          holders() {
+            h=''
+            for r in $recs; do
+              [ "$r" != "$rec" ] && [ -s "$r" ] || continue
+              flock -sn "$r" true 2>/dev/null || h="$h${h:+; }$(head -n 1 "$r" | tr -d '\000-\037\177')"
+            done
+            echo "${h:-an unknown holder (it left no record)}"
           }
-          # The wait is in the lock's own queue: a blocking flock, bounded by GATE_WAIT, as gate.sh's waiters do. A
-          # blocked waiter is handed the lock in its turn; a loop of tries is not in the queue, and never gets the
-          # lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is found by one try on a
-          # file of this job's own that nobody holds, which costs no wait, and only then the wait is a loop of tries.
-          exec 9< "$lock"
-          waited=0
-          if ! flock -n 9; then
-            if [ "$GATE_WAIT" -le 0 ]; then
-              echo "gate: waited 0s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
-            fi
-            echo "gate: waiting up to ${GATE_WAIT}s for this host's gate lock, held by $(holder)"
-            has_w=''
-            if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=1; fi
-            rm -f "$probe"
-            if [ -n "$has_w" ]; then
-              echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
-              t0=$(date +%s)
-              flock -w "$GATE_WAIT" 9 || waited=timeout
-              t1=$(date +%s)
-              if [ "$waited" = timeout ]; then
-                echo "gate: waited $((t1 - t0))s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
+          # Every wait is in the lock's own queue: a blocking flock, bounded by what is left of GATE_WAIT, as
+          # gate.sh's waiters do. A blocked waiter is handed the lock in its turn; a loop of tries is not in the
+          # queue, and never gets the lock while any gate.sh run is queued. One flock (busybox's) has no -w: that is
+          # found by one try on a file of this job's own that nobody holds, which costs no wait, and only then the
+          # wait is a loop of tries. GATE_WAIT bounds the two waits together, the turnstile's and the lock's.
+          left=$GATE_WAIT waited=0 has_w='' did_wait=''
+          take() {   # take DESCRIPTOR -s|-x: 0 with the lock, 1 when the time has passed
+            did_wait=1
+            if [ -z "$has_w" ]; then
+              has_w=no
+              if ( : > "$probe" ) 2>/dev/null && flock -w 1 "$probe" true 2>/dev/null; then has_w=yes; fi
+              rm -f "$probe"
+              if [ "$has_w" = yes ]; then
+                echo "gate: the wait is in the lock's own queue (flock -w): this job gets the lock in its turn"
+              else
+                echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
               fi
-              waited=$((t1 - t0))
-            else
-              echo "gate: this image's flock has no -w: the wait is a try every ${GATE_POLL}s, which is NOT in the lock's queue. Queued gate.sh runs get the lock first, and while there are any this job is starved"
-              until flock -n 9; do
-                if [ "$waited" -ge "$GATE_WAIT" ]; then
-                  echo "gate: waited ${waited}s: this host's gate lock is still held by $(holder): nothing was run"; exit 2
-                fi
-                sleep "$GATE_POLL"
-                waited=$((waited + GATE_POLL))
-              done
             fi
-            echo "gate: got this host's gate lock after ${waited}s"
-          fi
-          wrote=''
-          if [ -w "$rec" ]; then
-            exec 8>> "$rec"; flock 8
-            echo "$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')" > "$rec" && wrote=1
+            got=1
+            if [ "$has_w" = yes ]; then
+              t0=$(date +%s)
+              if flock -w "$left" "$2" "$1"; then got=0; fi
+              waited=$((waited + $(date +%s) - t0))
+            else
+              tried=0
+              while :; do
+                if flock -n "$2" "$1"; then got=0; break; fi
+                [ "$tried" -lt "$left" ] || break
+                sleep "$GATE_POLL"
+                tried=$((tried + GATE_POLL))
+              done
+              waited=$((waited + tried))
+            fi
+            left=$((GATE_WAIT - waited))
+            [ "$left" -gt 0 ] || left=0
+            return $got
+          }
+          gone() { echo "gate: waited ${waited}s: $1: nothing was run"; exit 2; }
+          # The lock has two modes. An ordinary command, and a build, hold it SHARED: two jobs may run on a host.
+          # A quiet run holds it EXCLUSIVE: it waits until no job holds it, and no job starts until it has ended.
+          # The turnstile, a second lock file, keeps a stream of jobs from starving a quiet step: every job passes
+          # it (holds it for the instant in which it takes the gate lock), and a step that wants the host quiet
+          # holds it while it waits, so a job that comes later queues behind it. The order is always the same, the
+          # turnstile and then the lock, and never the turnstile while a lock is held: nothing can deadlock.
+          # A runner that mounts no turnstile is one from before the shared lock: there this job does what every
+          # job did then, and takes the lock exclusive.
+          exec 9< "$lock"
+          if [ -e "$turn" ]; then
+            if [ -n "$quiet" ]; then mode=-x; else mode=-s; fi
+            exec 7< "$turn"
+            if ! flock -n 7; then
+              ahead="a step that waits for a quiet host is ahead of this job at this host's turnstile (or a job that takes its turn there)"
+              [ "$left" -gt 0 ] || gone "$ahead, and the gate lock is held by $(holders)"
+              echo "gate: waiting up to ${left}s: $ahead; the gate lock is held by $(holders)"
+              take 7 -x || gone "$ahead, and the gate lock is still held by $(holders)"
+            fi
           else
-            # the record is left alone and unlocked: a record nobody has locked is stale to gate.sh, not a holder
-            echo "gate: the lock is held, but this job may not write its holder's record: a waiting run will see an unknown holder"
+            mode=-x
           fi
-          # the command does not get the runner's own tokens, and not the record's descriptor; it keeps the lock's
+          if ! flock -n "$mode" 9; then
+            [ "$left" -gt 0 ] || gone "this host's gate lock is still held by $(holders)"
+            echo "gate: waiting up to ${left}s for this host's gate lock, held by $(holders)"
+            take 9 "$mode" || gone "this host's gate lock is still held by $(holders)"
+          fi
+          [ ! -e "$turn" ] || exec 7<&-
+          [ -z "$did_wait" ] || echo "gate: got this host's gate lock after ${waited}s"
+          if [ ! -e "$turn" ]; then
+            echo "gate: this runner mounts no turnstile (/gate/gate.turn): it is from before the shared lock. The gate lock is held exclusive, as it was then: one job at a time on this host"
+          elif [ -n "$quiet" ]; then
+            echo "gate: quiet: the gate lock is held exclusive: no other job runs on this host until this command has ended"
+          else
+            echo "gate: the gate lock is held shared: another job may run on this host beside this one. A timed step asks for a quiet host with /gate/gate-quiet CMD"
+          fi
+          # This job's record: the first that nobody keeps locked and that this job may write. A second look, a
+          # second later, when none was free: a waiter that reads a record has it locked for that instant.
+          for r in $recs wait $recs; do
+            if [ "$r" = wait ]; then sleep 1; continue; fi
+            [ -w "$r" ] || continue
+            exec 8>> "$r"
+            if flock -n 8; then rec=$r; break; fi
+            exec 8>&-
+          done
+          line="$WHAT, since $(date -u '+%Y-%m-%d %H:%M UTC')"
+          if [ -n "$rec" ]; then
+            echo "$line${quiet:+, with the host quiet}" > "$rec"
+          else
+            # no record is locked for this job: a record nobody has locked is stale to gate.sh, not a holder
+            echo "gate: the lock is held, but this job may not write its holder's record, or each record is another holder's: a waiting run will not see this job by name"
+          fi
+          # The command does not get the runner's own tokens. It keeps the lock's descriptor (9) and the record's
+          # (8): the lock and the record last until the command's last process has ended, also when this step is
+          # killed, and /gate/gate-quiet changes the hold of both for one step. For that script: GATE_RECORD names
+          # the record, GATE_RECORD_LINE is this job's line in it (the script writes that, never what it reads in a
+          # record), and GATE_JOB tells this job from any other (its steps on a quiet host take turns by it).
           s=0
-          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; exec sh -c "$cmd" ) 8<&- || s=$?
+          ( unset ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+            GATE_RECORD=$rec GATE_RECORD_LINE=$line GATE_JOB=$$-$(date +%s); export GATE_RECORD GATE_RECORD_LINE GATE_JOB
+            exec sh -c "$cmd" ) || s=$?
           echo "exit $s" > "$res"
-          [ -z "$wrote" ] || : > "$rec"
+          # emptied only while it is still this job's (a gate-quiet step that could not take it back left it to another)
+          if [ -n "$rec" ] && flock -n 8; then : > "$rec"; fi
           echo "gate: exit $s"
           exit $s
 
