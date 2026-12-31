@@ -17,7 +17,9 @@
 # (which denies mount: oofs issue 21), has no network, and is removed when it exits (--rm); a mount inside it ends
 # with it. Inside, the tests are bounded at 80 minutes, so that a job cut off at 90 leaves no container running on
 # the host; the container is named and labelled oofs-fuse-check, and removed by a trap here if this script is
-# stopped first (oofs issue 25). On the fleet's runner it is the gate's word `fuse` (tools/check.sh fuse), on the build host's Docker.
+# stopped first (oofs issue 25). It is capped as a runner job is, at 12 cores, as it runs beside the job's own
+# container and not under its cap (oofs issue 29). On the fleet's runner it is the gate's word `fuse`
+# (tools/check.sh fuse), on the build host's Docker.
 # Tools/check.sh is the quick gate without Docker.
 set -eu
 cd "$(dirname "$0")/.."
@@ -60,10 +62,18 @@ tar -rf "$tmp/src.tar" -C "$tmp" oofs.bundle
 printf '== the tests, in the container\n'
 # apparmor=unconfined: Debian 13's default AppArmor profile denies mount whatever the capability (oofs issue 21)
 # timeout 80m: the job's limit is 90 minutes, and a container started through the host's socket outlives the job
+# --cpus 12: a runner job is capped at 12 cores, and this container, started through the host's socket, is not
+# under the job's cap (oofs issue 29); tools/fuse-tests.sh sizes its builds by it
 docker run --rm -i --name "$name" --label oofs-fuse-check=1 \
+    --cpus 12 \
     --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined --network none \
     "$image" \
     sh -c 'mkdir -p /src && tar -xf - -C /src && exec timeout -k 1m 80m sh /src/tools/fuse-tests.sh "$@"' fuse-tests "$@" \
     < "$tmp/src.tar"
 
+if [ -r /sys/fs/cgroup/memory.peak ]; then
+    # this side's peak (on the runner, the job's container's), beside the FUSE container's that fuse-tests.sh
+    # prints: figures reported for the container's cap, not checked (oofs issue 29)
+    printf 'fuse-check.sh: this side'"'"'s peak memory %s MiB\n' "$(( $(cat /sys/fs/cgroup/memory.peak) / 1048576 ))"
+fi
 printf '\nfuse-check.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"
