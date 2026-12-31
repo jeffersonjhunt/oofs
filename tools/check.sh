@@ -14,21 +14,32 @@
 #                             with half of cc65's build on the volume each) and fsx at length,
 #                             fsx-small1, fsx-small2, fsx-flush, fsx-big and fsx-direct (oofs issue 25)
 #   tools/check.sh --long     the same, then the model test at length, the power-cut harness at length, and 10
-#                             minutes of fuzzing (sanitizer build)
+#                             minutes of fuzzing (sanitizer build), from seed 1000; --seed=N fuzzes from N instead
+#                             (oofs issue 29: a fixed seed, not the clock's), and the seed is printed either way
 set -eu
 long=0
+seed=1000
+seeded=0
 fuse=0
 parts=""
 for word in "$@"; do
     case $word in
     --long) long=1 ;;
+    --seed=*)
+        seed=${word#--seed=}
+        seeded=1
+        case $seed in ''|*[!0-9]*) echo "usage: tools/check.sh: --seed=N needs a number" >&2; exit 2 ;; esac ;;
     fuse) fuse=1 ;;
     smoke|pjdfstest|fsx|workloads|xattrs|single|cc65-lib1|cc65-lib2|fsx-small1|fsx-small2|fsx-flush|fsx-big|fsx-direct) parts="$parts $word" ;;
-    *) echo "usage: tools/check.sh [--long] [fuse [PART ...]]" >&2; exit 2 ;;
+    *) echo "usage: tools/check.sh [--long [--seed=N]] [fuse [PART ...]]" >&2; exit 2 ;;
     esac
 done
+if [ "$seeded" = 1 ] && [ "$long" = 0 ]; then
+    echo "usage: tools/check.sh [--long [--seed=N]] [fuse [PART ...]]: --seed=N is the long fuzz's, so it needs --long" >&2
+    exit 2
+fi
 if [ -n "$parts" ] && [ "$fuse" = 0 ]; then
-    echo "usage: tools/check.sh [--long] [fuse [PART ...]]: a part of the FUSE check needs fuse" >&2
+    echo "usage: tools/check.sh [--long [--seed=N]] [fuse [PART ...]]: a part of the FUSE check needs fuse" >&2
     exit 2
 fi
 cd "$(dirname "$0")/.."
@@ -81,12 +92,12 @@ step "library object sizes (-Os, host gcc: a trend, not the 65C816's figure)"
 size $(ls build/rel/lib/*.o | sort)
 
 if [ "$long" = 1 ]; then
-    step "long runs: the model test at length, power cuts at length, then fuzzing for 10 minutes"
+    step "long runs: the model test at length, power cuts at length, then fuzzing for 10 minutes from seed $seed"
     build/rel/model -r 20 -n 40000 -s 1000
     build/rel/crash -r 40 -n 60 -s 1000
     build/rel/crash -r 20 -n 400 -c 400 -s 2000
     build/rel/crash -r 20 -n 60 -s 91357           # a shrink then a write past the end, reordered (F6)
-    build/san/fuzz -t 600 -s "$(date +%s)"
+    build/san/fuzz -t 600 -s "$seed"
 fi
 
 if [ "$fuse" = 1 ]; then

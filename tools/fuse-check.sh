@@ -17,7 +17,9 @@
 # (which denies mount: oofs issue 21), has no network, and is removed when it exits (--rm); a mount inside it ends
 # with it. Inside, the tests are bounded at 80 minutes, so that a job cut off at 90 leaves no container running on
 # the host; the container is named and labelled oofs-fuse-check, and removed by a trap here if this script is
-# stopped first (oofs issue 25). On the fleet's runner it is the gate's word `fuse` (tools/check.sh fuse), on the build host's Docker.
+# stopped first (oofs issue 25). It is capped at a runner job's 12 cores, and at 4 GB of memory, as it runs beside
+# the job's own container and not under its cap (oofs issue 29). On the fleet's runner it is the gate's word `fuse`
+# (tools/check.sh fuse), on the build host's Docker.
 # Tools/check.sh is the quick gate without Docker.
 set -eu
 cd "$(dirname "$0")/.."
@@ -60,10 +62,21 @@ tar -rf "$tmp/src.tar" -C "$tmp" oofs.bundle
 printf '== the tests, in the container\n'
 # apparmor=unconfined: Debian 13's default AppArmor profile denies mount whatever the capability (oofs issue 21)
 # timeout 80m: the job's limit is 90 minutes, and a container started through the host's socket outlives the job
+# --cpus 12 and --memory 4g: a runner job is capped at 12 cores and 14 GB, and this container, started through the
+# host's socket, is not under the job's cap (oofs issue 29); tools/fuse-tests.sh sizes its builds by the cores.
+# 4 GB is room above the container's peak in the longest parts on the runner (page cache included: 509 MiB in
+# cc65-lib1's run 298, 548 MiB in cc65-lib2's run 299), and with the job's own container (about 510 MiB in both)
+# well within the job's 14 GB. No swap beyond it
 docker run --rm -i --name "$name" --label oofs-fuse-check=1 \
+    --cpus 12 --memory 4g --memory-swap 4g \
     --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined --network none \
     "$image" \
     sh -c 'mkdir -p /src && tar -xf - -C /src && exec timeout -k 1m 80m sh /src/tools/fuse-tests.sh "$@"' fuse-tests "$@" \
     < "$tmp/src.tar"
 
+if [ -r /sys/fs/cgroup/memory.peak ]; then
+    # this side's peak (on the runner, the job's container's), beside the FUSE container's that fuse-tests.sh
+    # prints: figures reported for the container's cap, not checked (oofs issue 29)
+    printf 'fuse-check.sh: this side'"'"'s peak memory %s MiB\n' "$(( $(cat /sys/fs/cgroup/memory.peak) / 1048576 ))"
+fi
 printf '\nfuse-check.sh: all passed in %ss\n' "$(( $(date +%s) - start ))"

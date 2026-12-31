@@ -45,16 +45,35 @@ W=/work
 MNT=$W/mnt
 mkdir -p "$W" "$MNT"
 mounted=""
+peaked=""
 
 cleanup() {
     if [ -n "$mounted" ]; then
         fusermount3 -u "$mounted" 2>/dev/null || true
+    fi
+    # the container's peak memory (its cgroup's, page cache included): a figure reported for its cap in
+    # tools/fuse-check.sh, not checked (oofs issue 29)
+    if [ -z "$peaked" ] && [ -r /sys/fs/cgroup/memory.peak ]; then
+        peaked=1
+        printf 'fuse-tests.sh: the container'"'"'s peak memory %s MiB (memory.max %s)\n' \
+            "$(( $(cat /sys/fs/cgroup/memory.peak) / 1048576 ))" "$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unknown)"
     fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
 step() { printf '\n== %s\n' "$*"; }
+# the builds' workers: the smaller of nproc and the container's CPU cap (cgroup v2's cpu.max, quota over period,
+# rounded up), as ooe-6502's tools/check.sh has it. nproc is the host's 24 on the runner's build hosts, and
+# tools/fuse-check.sh caps the container at 12 (oofs issue 29)
+cores() {
+    n=$(nproc)
+    if [ -r /sys/fs/cgroup/cpu.max ] && read -r q p </sys/fs/cgroup/cpu.max && [ "$q" != max ]; then
+        case $q$p in *[!0-9]*) ;; *) [ "$p" -gt 0 ] && c=$(((q + p - 1) / p)) && [ "$c" -ge 1 ] && [ "$c" -lt "$n" ] && n=$c ;; esac
+    fi
+    echo "$n"
+}
+J=$(cores)
 elapsed() { printf '   (%ss)\n' "$(( $(date +%s) - $1 ))"; }
 
 vol() {         # vol IMAGE SIZE: a new volume
@@ -79,7 +98,7 @@ clean() {       # clean IMAGE WHAT: fsck.oofs finds it clean
     fi
 }
 
-step "build: liboofs, the tools and oofs-fuse (rel; san for the smoke test)"
+step "build: liboofs, the tools and oofs-fuse (rel; san for the smoke test); the builds on the volume with $J workers"
 t0=$(date +%s)
 make --no-print-directory -s VARIANT=rel bins fusebin
 case "$parts" in *smoke*) make --no-print-directory -s VARIANT=san bins fusebin ;; esac
@@ -172,7 +191,7 @@ workloads)
     mnt "$W/work.oofs"
     # each build on the volume has a bound, so a hang in the driver ends here, with the log's tail, and not when
     # the job is cut off (oofs issue 25)
-    timeout -k 1m 10m make -C "$MNT/oofs" --no-print-directory -s -j"$(nproc)" VARIANT=rel bins \
+    timeout -k 1m 10m make -C "$MNT/oofs" --no-print-directory -s -j"$J" VARIANT=rel bins \
         >"$W/oofs-build.log" 2>&1 || { rc=$?; tail -40 "$W/oofs-build.log"; echo "FAIL: oofs's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
     (cd "$MNT/oofs" && timeout -k 1m 10m sh -c 'build/rel/unit >/dev/null && build/rel/btree >/dev/null && build/rel/files >/dev/null') \
         || { echo "FAIL: oofs's unit tests on the volume (exit $?; 124 is the bound)" >&2; exit 1; }
@@ -193,8 +212,8 @@ workloads)
         # cc65's compiler, assembler and linker (its src/), its utilities (util/) and half of its libraries
         # (libsrc/) built on the volume: with lib2's half, cc65's make all, whose doc and samples build nothing
         t1=$(date +%s)
-        timeout -k 1m 70m sh -c 'make -C "$1" -s -j"$(nproc)" bin util && make -C "$1/libsrc" -s -j"$(nproc)" $2' \
-            cc65-lib1 "$MNT/cc65" "$(echo $lib1)" >"$W/cc65-build.log" 2>&1 \
+        timeout -k 1m 70m sh -c 'make -C "$1" -s -j"$3" bin util && make -C "$1/libsrc" -s -j"$3" $2' \
+            cc65-lib1 "$MNT/cc65" "$(echo $lib1)" "$J" >"$W/cc65-build.log" 2>&1 \
             || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's build on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         "$MNT/cc65/bin/cc65" --version
         printf 'int main(void) { return 0; }\n' > "$MNT/t.c"
@@ -207,13 +226,13 @@ workloads)
         mkdir -p "$W/host"
         rm -rf "$W/host/cc65"
         tar -xJf /opt/cc65.tar.xz -C "$W/host"
-        timeout -k 1m 20m make -C "$W/host/cc65" -s -j"$(nproc)" bin >"$W/cc65-host.log" 2>&1 \
+        timeout -k 1m 20m make -C "$W/host/cc65" -s -j"$J" bin >"$W/cc65-host.log" 2>&1 \
             || { rc=$?; tail -40 "$W/cc65-host.log"; echo "FAIL: cc65's make bin off the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         mkdir -p "$MNT/cc65/bin"
         cp "$W/host/cc65/bin/"* "$MNT/cc65/bin/"
         [ -n "$lib2" ] || { echo "FAIL: no targets left for cc65-lib2" >&2; exit 1; }
         t1=$(date +%s)
-        timeout -k 1m 70m make -C "$MNT/cc65/libsrc" -s -j"$(nproc)" $lib2 >"$W/cc65-build.log" 2>&1 \
+        timeout -k 1m 70m make -C "$MNT/cc65/libsrc" -s -j"$J" $lib2 >"$W/cc65-build.log" 2>&1 \
             || { rc=$?; tail -40 "$W/cc65-build.log"; echo "FAIL: cc65's libraries on the volume (exit $rc; 124 is the bound)" >&2; exit 1; }
         echo "   cc65's libraries for $(echo $lib2 | wc -w) targets built on the volume in $(( $(date +%s) - t1 ))s ($(find "$MNT/cc65" -type f | wc -l) files)"
         built="building oofs and the second half of cc65"
