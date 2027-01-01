@@ -5,7 +5,7 @@ The rules across the OOCS repositories are in the oocs repository's AGENTS.md. T
 ## How work is run
 
 - This repository follows the rules across the OOCS repositories in the oocs repository's `AGENTS.md`, and the
-  **sdlc skill** (code-monkeys, 1.6.0 or later) with these settings:
+  **sdlc skill** (code-monkeys, 1.14.0 or later) with these settings:
 
   <!-- sdlc:begin -->
   tracker: gitea
