@@ -4,8 +4,8 @@ This repository can run its gate as a job on the fleet's Actions runner: `tools/
 the dispatched commit, in the builder image this folder's Dockerfile describes, under the build host's gate lock.
 The files were written by the sdlc skill's `forge.py gate init` (gate scaffold 4).
 
-**Until this repository's instructions file says its gate is on the runner, a run here is a try,** and the gate
-is what that file names today. "Moving the gate of record", below, is how that changes.
+**This repository's instructions file (`AGENTS.md`) names the runner as its gate of record** (since 2026-12-27):
+a run of the default command here is the gate. "Moving the gate of record", below, is how that was done.
 
 Addresses and names are not written here: they are "the registry" and "the build host", and the fleet's
 environment sheet has the values.
@@ -14,7 +14,7 @@ environment sheet has the values.
 
 | File | What |
 |---|---|
-| `tools/builder/Dockerfile` | the builder image: what the gate's command and the workflow's own steps need, nothing else. A starter: add what `tools/check.sh` needs |
+| `tools/builder/Dockerfile` | the builder image: what the gate's command and the workflow's own steps need, nothing else. It began as the scaffold's starter and holds what `tools/check.sh` needs: add a new need there |
 | `.gitea/workflows/gate.yaml` | the workflow: on request only, two jobs, no `uses:`. The scaffold's text; not edited by hand |
 | `tests/test_gate.py` | holds the workflow to the scaffold's text, and the Dockerfile and this page to naming no internal address. Run it with the project's other tests. The workflow's second line names it: if it moves, that line moves with it |
 

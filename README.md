@@ -14,20 +14,20 @@ format's byte-level spec, for OOFS volumes only. The CP/M driver and the sector 
 
 **The design record** is oodos's
 [hw/future/fs.md](https://github.com/jeffersonjhunt/oodos/blob/dd33f9813d166f236aaac80e2c6134e8dec27a6b/hw/future/fs.md): why OOFS is as it is, what the
-owner has decided and what is proposed. The byte-level spec here follows it.
+owner has decided and what is proposed. The link is to one commit: the file is no longer on oodos's main branch. The byte-level spec here follows it.
 
 ## What's here
 
 | Path | What |
 |---|---|
 | [`spec/format.md`](spec/format.md) | the on-disk format, version 1 (frozen; version 0's layout): the volume header, the bitmap, B-tree nodes, the catalog's records, extents, the attribute stream, dates, flags, the version rule, and the points decided at F0-F7 |
-| [`spec/single.md`](spec/single.md) | *proposed at F7:* OO-Single, the transfer format (its footer, its metadata, a folder and a bundle, a reader's rules), the manifest's grammar and keys, and the bundle check's rules |
+| [`spec/single.md`](spec/single.md) | OO-Single, the transfer format (decided at F7: the owner, 2026-12-04) (its footer, its metadata, a folder and a bundle, a reader's rules), the manifest's grammar and keys, and the bundle check's rules |
 | [`spec/order.md`](spec/order.md) | how a name becomes a key: the fold to lower case and the 256-place order |
 | `spec/order.bin`, `spec/fold.bin` | the order and fold tables, 256 bytes each (generated) |
 | [`include/oofs_order.h`](include/oofs_order.h) | the same tables for the C (generated) |
 | [`tools/gen_order.py`](tools/gen_order.py) | writes the three files above |
 | [`tools/check_order.py`](tools/check_order.py) | checks the tables against order.md's rules; fails loudly |
-| [`spec/registry.md`](spec/registry.md) | *proposed:* who assigns type, creator and class codes, how an arriving file gets a type, and the class table |
+| [`spec/registry.md`](spec/registry.md) | who assigns type, creator and class codes (decided: the owner, 2026-12-03), how an arriving file gets a type, and the class table |
 | [`spec/registry.txt`](spec/registry.txt) | the registry as data: classes, types, creators and the extension table (a seed, grown by additions only) |
 | [`tools/gen_crc32c.py`](tools/gen_crc32c.py) | the CRC-32C table in `lib/bytes.c` (256 constants, a byte at a time); `--check` checks it |
 | [`tools/check_registry.py`](tools/check_registry.py) | checks the registry: valid, unique codes, one class a type, extensions to registered types, registry.md's tables against the data; `--write` generates the library's extension table and the tool's codes |
@@ -63,7 +63,7 @@ tools/check.sh      # the gate's command: both builds, every test, the tables an
 tools/check.sh --long   # and the model test and the power-cut harness at length, and 10 minutes of fuzzing
 tools/fuse-check.sh     # oofs-fuse's tests, in Docker (minutes): see "Mounting on Linux"
 make                # build/rel (-Os) and build/san (-fsanitize=address,undefined)
-make test           # the unit and tool tests on both builds
+make test           # the unit and tool tests on both builds (not the intent log's test or the power-cut harness: check.sh runs those)
 make size           # the library's object sizes
 ```
 
@@ -297,7 +297,7 @@ counters, as a write does, but not the modification date. The refusals:
 
 `tools/fuse-check.sh` runs `oofs-fuse`'s tests where neither FUSE nor libfuse 3 needs installing: in a Docker
 container given `/dev/fuse` and `CAP_SYS_ADMIN`, the least FUSE needs (no `--privileged`, no other capability, no
-seccomp change; AppArmor's default profile is left off, as Debian 13's denies `mount`), with no network, removed
+seccomp change; AppArmor's default profile is left off, as Debian 13's denies `mount`), with no network, capped at 12 cores and 4 GB of memory, removed
 when it exits, and bounded at 80 minutes inside. Its image is
 [`tools/docker/Dockerfile`](tools/docker/Dockerfile): Debian 13 pinned by digest, with build-essential,
 libfuse3-dev, fuse3, attr, pkg-config and Python 3 from Debian's archive, and pjdfstest, fsx (from xfstests) and cc65's
@@ -360,7 +360,7 @@ files off with the tools from before `format-1` and make the volume again.
 | **F4** | `oofs-fuse`, read and write, with the mount options; pjdfstest and fsx. From here a volume is usable on Linux (built) |
 | **F5** | metadata: types by extension, flags, Finder info, the attribute stream, change counters, the extended attributes (built) |
 | **F6** | crash safety: the power-cut harness, and the intent log it showed was needed; the durability promise (built; F6b: an index of the log's homes, point 53; F6c: CRC-32C a byte at a time) |
-| **F7** | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks (built; points 54-63 proposed) |
+| **F7** | the rest of `oofs`: OO-Single's pack and unpack, bundle and manifest checks (built; points 54-63 decided, the owner, 2026-12-04) |
 | **F8** | the freeze: format version 1, version 0's layout, with its golden images; version 0 refused (built) |
 
 What gets built: `liboofs` (the driver over block device callbacks: no FUSE, no CP/M, no sector cache),
@@ -376,7 +376,7 @@ From the design, so that the code that runs on Linux is the code that runs on th
 - **`int` may be 16 bits** (the 65C816's compilers): a `uint16_t` then doesn't widen to `int`, so comparing it with
   an `int` compares unsigned, and a signed counter that goes below 0 never ends a loop. Cast the `uint16_t` to `int`
   (or count with unsigned types) where a signed value meets one; and no `int` holds more than 16 bits' worth. OODOS's
-  S1 trial (oodos `test/s1`, 2026-12-04) builds the library with a 16-bit `int` and found two such loops in `node.c`.
+  S1 trial (2026-12-04; its `test/s1` has since been removed from oodos) built the library with a 16-bit `int` and found two such loops in `node.c`.
 - **No `malloc` in the library.** The caller gives it a context holding its buffers (the cache, the node buffers);
   the Linux frontends may allocate around it.
 - **Bytes on disk go through accessors** (`get16le`, `put32le`), never a struct laid over a buffer, which a host's
